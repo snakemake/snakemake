@@ -1,0 +1,50 @@
+on:
+  push:
+    branches:
+      - main
+
+name: release-please
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          release-type: python
+          token: ${{ secrets.RELEASE_PLEASE_PR_CI_TOKEN }}
+
+      - uses: actions/checkout@v7.0.1
+        if: ${{ steps.release.outputs.release_created }}
+        with:
+          fetch-depth: 0
+
+      - name: Set up Pixi
+        if: ${{ steps.release.outputs.release_created }}
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          environments: quality
+          cache: true
+
+      - name: Build and check package
+        if: ${{ steps.release.outputs.release_created }}
+        run: |
+          pixi run --environment publish build-check
+
+      - name: Publish to PyPI
+        if: ${{ steps.release.outputs.release_created }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          user: __token__
+          password: ${{ secrets.PYPI_TOKEN }}
+
+      - name: Publish to Registry
+        if: ${{ steps.release.outputs.release_created }}
+        uses: elgohr/Publish-Docker-Github-Action@v5
+        with:
+          name: snakemake/snakemake
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+          tags: "v${{ steps.release.outputs.major }}.${{ steps.release.outputs.minor }}.${{ steps.release.outputs.patch }},stable"

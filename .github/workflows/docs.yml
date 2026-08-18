@@ -1,0 +1,59 @@
+name: docs
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  # Cancel concurrent flows on PRs
+  group: ci-docs-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    if: github.event.pull_request.merged != true || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          environments: "docs"
+          cache: true
+          cache-write: ${{ github.event_name == 'push' && github.ref_name == 'main' }}
+      
+      - name: Build Docs
+        run: |
+          pixi run --environment docs build-docs
+
+      - name: Upload documentation
+        uses: actions/upload-artifact@v7
+        with:
+          name: docs-html
+          path: docs/_build/html/
+
+  apidocs:
+    if: github.event.pull_request.merged != true || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Pixi
+        uses: prefix-dev/setup-pixi@v0.10.0
+        with:
+          environments: "docs"
+          cache: true
+          cache-write: ${{ github.event_name == 'push' && github.ref_name == 'main' }}
+
+      - name: Build API Docs
+        run: |
+          pixi run --environment docs build-apidocs
+
+      - name: Upload documentation
+        uses: actions/upload-artifact@v7
+        with:
+          name: apidocs-html
+          path: apidocs/_build/html/
