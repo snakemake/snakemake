@@ -27,7 +27,11 @@ from snakemake.settings.enums import RerunTrigger, PersistenceBackend
 
 from snakemake.settings.types import Batch, MaxJobsPerTimespan
 from snakemake.shell import shell
-from snakemake.exceptions import AmbiguousRuleException, WorkflowError
+from snakemake.exceptions import (
+    AmbiguousRuleException,
+    IncompleteFilesException,
+    WorkflowError,
+)
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -2674,33 +2678,39 @@ def test_incomplete_params():
         ("Snakefile_ensure", ""),
     ],
 )
-def test_keep_incomplete_keeps_incomplete_marker(tmp_path, snakefile, partial_content):
+def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
     """Outputs kept by --keep-incomplete must stay marked as incomplete.
 
     Rule a fails and leaves a partial a.txt behind, which --keep-incomplete
     keeps. If the job's incomplete markers are removed anyway, the next run
     treats a.txt as complete and silently builds b.txt from the partial file.
     """
-    shutil.copy(dpath("test_keep_incomplete") / snakefile, tmp_path / "Snakefile")
-    snakemake = [sys.executable, "-m", "snakemake", "--cores", "1"]
+    path = dpath("test_keep_incomplete")
 
     # first run: rule a fails, its partial output is kept
-    first = sp.run([*snakemake, "--keep-incomplete"], cwd=tmp_path)
-    assert first.returncode != 0
-    assert (tmp_path / "a.txt").read_text().strip() == partial_content
+    tmpdir = run(
+        path,
+        snakefile=snakefile,
+        shellcmd=f"snakemake -c1 -s {snakefile} --keep-incomplete",
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "a.txt").read_text().strip() == partial_content
 
     # second run: rule a would now succeed, but the kept a.txt is incomplete,
     # so Snakemake must refuse to use it
-    (tmp_path / "ok").touch()
-    second = sp.run(snakemake, cwd=tmp_path, capture_output=True, text=True)
-    assert second.returncode != 0
-    assert "Incomplete files:" in second.stderr
-    assert not (tmp_path / "b.txt").exists()
+    (tmpdir / "ok").touch()
+    run(
+        path,
+        snakefile=snakefile,
+        tmpdir=tmpdir,
+        shouldfail=IncompleteFilesException,
+        cleanup=False,
+    )
+    assert not (tmpdir / "b.txt").exists()
 
     # third run: --rerun-incomplete regenerates a.txt before b.txt uses it
-    third = sp.run([*snakemake, "--rerun-incomplete"], cwd=tmp_path)
-    assert third.returncode == 0
-    assert (tmp_path / "b.txt").read_text().strip() == "complete"
+    run(path, snakefile=snakefile, tmpdir=tmpdir, force_incomplete=True)
 
 
 @skip_on_windows
