@@ -2261,7 +2261,7 @@ def args_to_api(args, parser):
                 )
 
                 if args.lint:
-                    any_lint = workflow_api.lint()
+                    any_lint = workflow_api.lint(json=args.lint == "json")
                     if any_lint:
                         # trigger exit code 1
                         return False

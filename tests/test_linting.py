@@ -1,3 +1,4 @@
+import json
 import os, sys
 from pathlib import Path
 import subprocess as sp
@@ -53,3 +54,24 @@ def test_lint(lint, case):
     else:
         print(out, file=sys.stderr)
         assert out
+
+
+def test_lint_json():
+    lint = LINT_DIR.joinpath("log_directive")
+    p = sp.run(
+        [
+            "python",
+            "-m",
+            "snakemake",
+            "--lint",
+            "json",
+            "--directory",
+            str(lint),
+            "--snakefile",
+            str(lint.joinpath("negative.smk")),
+        ],
+        stdout=sp.PIPE,
+    )
+    assert p.returncode == 1
+    lints = json.loads(p.stdout)
+    assert lints["rules"]
