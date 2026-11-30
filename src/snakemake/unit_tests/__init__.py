@@ -1,4 +1,4 @@
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 import shutil
 from snakemake.common.misc import async_run
@@ -101,7 +101,7 @@ def generate(
 
         written = False
         for job in jobs:
-            if all(async_run(f.exists()) for f in job.input):
+            if all(async_run(f.exists_local()) for f in chain(job.input, job.output)):
                 logger.info(f"Generating unit test for rule {rulename}: {testpath}.")
                 (path / rulename).mkdir(parents=True, exist_ok=True)
 
@@ -129,7 +129,7 @@ def generate(
 
         if not written:
             logger.warning(
-                "No job with all input files present for rule {}. "
-                "Consider re-executing the workflow with --notemp in order "
-                "have all input files present before generating unit tests."
+                f"No job with all input and output files present for rule {rulename}. "
+                "Consider re-executing the workflow with --notemp before generating "
+                "unit tests."
             )

@@ -1,5 +1,7 @@
 import asyncio
 import os
+import subprocess as sp
+import sys
 import threading
 from collections import Counter, namedtuple
 from functools import partial
@@ -31,6 +33,36 @@ def test_param_store_namedtuple_roundtrip():
 
     assert unpacked.sample_name == "tumor-1"
     assert unpacked.alias == "primary"
+
+
+@pytest.mark.parametrize("output_present", [False, True])
+def test_generate_unit_tests_requires_existing_output(tmp_path, output_present):
+    (tmp_path / "Snakefile").write_text(
+        'rule a:\n    input: "in.txt"\n    output: "out.txt"\n'
+        '    shell: "cp {input} {output}"\n'
+    )
+    (tmp_path / "in.txt").write_text("example\n")
+    if output_present:
+        (tmp_path / "out.txt").write_text("example\n")
+
+    result = sp.run(
+        [sys.executable, "-m", "snakemake", "--generate-unit-tests"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    generated = tmp_path / ".tests" / "unit"
+    assert (generated / "test_a.py").is_file() == output_present
+    assert (generated / "a").is_dir() == output_present
+    if output_present:
+        assert (generated / "a" / "expected" / "out.txt").read_text() == "example\n"
+    else:
+        assert (
+            "No job with all input and output files present for rule a."
+            in result.stderr
+        )
 
 
 def test_subpath():
