@@ -376,10 +376,13 @@ class PersistenceBase(
     def metadata(self, target: Any) -> MetadataRecord | None:
         return self._read_record(self._get_key(target))
 
-    def cleanup_metadata(self, target: Any) -> bool:
+    def cleanup_metadata(
+        self, target: Any, keep_incomplete_marker: bool = False
+    ) -> bool:
         self._clear_cache()
         key = self._get_key(target)
-        self._unmark_incomplete(key)
+        if not keep_incomplete_marker:
+            self._unmark_incomplete(key)
         return self._delete_record(key)
 
     def started(self, job: Any, external_jobid: str | None = None) -> None:
@@ -530,21 +533,9 @@ class PersistenceBase(
     def deactivate_cache(self) -> None:
         self._clear_cache()
 
-    def cleanup(self, job: Any) -> None:
+    def cleanup(self, job: Any, keep_incomplete_marker: bool = False) -> None:
         for f in job.output:
-            self.cleanup_metadata(f)
-
-    def cleanup_records(self, job: Any) -> None:
-        """
-        Delete the metadata records of the outputs of a job, but keep their
-        incomplete markers.
-
-        Args:
-            job (Any): The job whose output records are deleted.
-        """
-        self._clear_cache()
-        for f in job.output:
-            self._delete_record(self._get_key(f))
+            self.cleanup_metadata(f, keep_incomplete_marker=keep_incomplete_marker)
 
     def has_metadata(self, job: Any) -> bool:
         return all(self.metadata(path) is not None for path in job.output)
