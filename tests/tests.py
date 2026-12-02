@@ -280,7 +280,7 @@ def test_ancient():
 def test_ancient_cli():
     run(
         dpath("test_ancient_cli"),
-        shellcmd="snakemake --consider-ancient A=0 B=x --cores 1",
+        shellcmd="snakemake --consider-ancient A=0 B=x C=0 D=y --cores 1",
     )
 
 
