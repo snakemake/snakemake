@@ -233,3 +233,19 @@ def test_annotated_string_format_raises_on_storage_flag():
         # AnnotatedString has no apply_wildcards(), so it must not get the _IOFile-
         # specific message that points users to it.
         assert "apply_wildcards" not in str(e)
+
+
+def test_flag_returns_flagged_copy():
+    """flag() must leave its argument unchanged, because the argument can be in use
+    elsewhere: ancient(rules.a.output) must not make the output of rule a ancient
+    (#4166)."""
+    for value in (
+        directory("a"),
+        IOFile(directory("a"), rule=None),
+        IOFile("a", rule=None),
+    ):
+        flagged = flag(value, "ancient")
+        assert type(flagged) is type(value)
+        assert flagged == value
+        assert flagged.flags == {**value.flags, "ancient": True}
+        assert "ancient" not in value.flags
