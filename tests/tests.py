@@ -3415,7 +3415,16 @@ def test_default_flags():
 
 
 def test_update_flag_fail():
-    run(dpath("test_update_flag_fail"), shouldfail=True, check_results=True)
+    tmpdir = run(
+        dpath("test_update_flag_fail"),
+        shouldfail=True,
+        check_results=True,
+        cleanup=False,
+    )
+    # The restored test.txt must keep the modification time of the previous
+    # version, so that it is still older than the updated in.txt.
+    assert (tmpdir / "test.txt").stat().st_mtime < (tmpdir / "in.txt").stat().st_mtime
+    shutil.rmtree(tmpdir, ignore_errors=ON_WINDOWS)
 
 
 def test_update_flag_fail_cleanup():
