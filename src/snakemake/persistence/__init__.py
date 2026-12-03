@@ -377,13 +377,18 @@ class PersistenceBase(
         return self._read_record(self._get_key(target))
 
     def cleanup_metadata(
-        self, target: Any, remove_incomplete_marker: bool = True
+        self,
+        target: Any,
+        remove_incomplete_marker: bool = True,
+        remove_record: bool = True,
     ) -> bool:
         self._clear_cache()
         key = self._get_key(target)
         if remove_incomplete_marker:
             self._unmark_incomplete(key)
-        return self._delete_record(key)
+        if remove_record:
+            return self._delete_record(key)
+        return False
 
     def started(self, job: Any, external_jobid: str | None = None) -> None:
         self._clear_cache()
