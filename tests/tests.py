@@ -2713,6 +2713,29 @@ def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
     run(path, snakefile=snakefile, tmpdir=tmpdir, force_incomplete=True)
 
 
+@skip_on_windows  # the workflow uses shell commands
+def test_keep_incomplete_restored_update_output_is_complete():
+    """An update() output restored after a failed job must not stay incomplete.
+
+    Rule a appends to the existing db.txt and then fails. Snakemake restores
+    the previous, valid db.txt from its backup. Even with --keep-incomplete,
+    the restored file is complete, so the next run must accept it.
+    """
+    path = dpath("test_keep_incomplete_update")
+
+    # first run: rule a fails, the previous db.txt is restored
+    tmpdir = run(
+        path,
+        shellcmd="snakemake -c1 --keep-incomplete --forceall",
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "db.txt").read_text().strip() == "old"
+
+    # second run: the restored db.txt is accepted as it is
+    run(path, tmpdir=tmpdir)
+
+
 @skip_on_windows
 def test_github_issue261():
     run(dpath("test_github_issue261"), targets=["test1/target1/config1.done"])
