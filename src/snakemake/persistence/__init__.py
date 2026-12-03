@@ -149,7 +149,8 @@ class FileBackupMixin:
         if path.is_dir():
             shutil.copytree(path, backup_path)
         else:
-            shutil.copy(path, backup_path)
+            # copy2 (also used by copytree) preserves the modification time
+            shutil.copy2(path, backup_path)
 
     def restore_output(self, path: Path) -> bool:
         backup_path = self._get_backup_path(path)
@@ -163,7 +164,7 @@ class FileBackupMixin:
             shutil.rmtree(backup_path)
             return True
         else:
-            shutil.copy(backup_path, path)
+            shutil.copy2(backup_path, path)
             backup_path.unlink()
             return True
 
