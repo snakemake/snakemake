@@ -17,6 +17,7 @@ from snakemake.pathvars import Pathvars
 from snakemake.ioutils import subpath
 from snakemake.iocontainers import InputFiles, ParamStore, Wildcards
 from snakemake.io import _IOFile
+from snakemake.resources import Resource
 from snakemake.scheduling import job_scheduler
 from snakemake.scheduling.job_scheduler import JobRateLimiter, JobScheduler
 from snakemake.settings.types import MaxJobsPerTimespan
@@ -151,6 +152,37 @@ def test_profile_parse():
         .evaluate(None, None, None, None, None, None)
         .value
         == "42"
+    )
+
+
+@pytest.mark.parametrize(
+    "name,key", [("runtime", "runtime"), ("mem", "mem_mb"), ("disk", "disk_mb")]
+)
+def test_set_resources_dict_expression(name, key):
+    expr = "[{8: 1}.get(threads, 30), 10080][attempt - 1]"
+    parsed = parse_set_resources([f"a:{name}={expr}"])
+    resource = parsed["a"][key]
+    for threads, attempt, expected in [(1, 1, 30), (8, 1, 1), (8, 2, 10080)]:
+        value = resource.evaluate(
+            wildcards=None,
+            input=[],
+            attempt=attempt,
+            threads=threads,
+            rulename="a",
+            async_run=None,
+        ).value
+        assert value == expected
+
+
+@pytest.mark.parametrize(
+    "name,value,unit",
+    [("runtime", "{invalid", "minutes"), ("mem", "{unit}", "size in MB")],
+)
+def test_invalid_resource_value_preserves_braces(name, value, unit):
+    with pytest.raises(WorkflowError) as exc:
+        Resource.parse_human_friendly(name, value)
+    assert str(exc.value) == (
+        f"Resource '{name}' with value {value!r} could not be parsed as {unit}"
     )
 
 
