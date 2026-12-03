@@ -1187,8 +1187,13 @@ class Job(
                                     "(updating job failed)."
                                 )
                                 # The output was successfully restored from the backup.
-                                # Thus, we should not clean it up, it is not corrupted.
+                                # Thus, we should not clean it up, it is not corrupted,
+                                # and it is no longer incomplete. Its metadata record
+                                # still describes the restored version, so keep it.
                                 skip_cleanup_outputs.add(f)
+                                self.dag.workflow.persistence.cleanup_metadata(
+                                    f, remove_record=False
+                                )
                         else:
                             self.dag.workflow.persistence.cleanup_backup(Path(f))
                 if not error and handle_touch:
@@ -1249,7 +1254,7 @@ class Job(
         except Exception as e:
             # Delete the metadata records in case of any exception above, but
             # do not remove the incomplete markers: the outputs may still
-            # exist, and only finished() may unmark them.
+            # exist and be partial.
             self.dag.workflow.persistence.cleanup(self, remove_incomplete_marker=False)
             raise e
 
