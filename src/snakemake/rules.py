@@ -405,7 +405,7 @@ class Rule(RuleInterface):
 
     def apply_path_modifier(self, item, path_modifier, property=None):
         assert path_modifier is not None
-        apply = partial(path_modifier.modify, property=property)
+        apply = partial(path_modifier.modify, property=property, pathvars=self.pathvars)
 
         assert not callable(item)
         if isinstance(item, dict):
@@ -579,7 +579,9 @@ class Rule(RuleInterface):
             try:
                 start = len(inoutput)
                 for subitem in item:
-                    self._set_inoutput_item(subitem, output=output)
+                    self._set_inoutput_item(
+                        subitem, output=output, mark_ancient=mark_ancient
+                    )
                 if name:
                     # if the list was named, make it accessible
                     inoutput._set_name(name, start, end=len(inoutput))

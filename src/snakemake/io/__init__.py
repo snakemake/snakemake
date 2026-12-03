@@ -360,8 +360,21 @@ class _IOFile(AnnotatedStringFormatMixin, str):
         new._is_callable = self._is_callable
         new._file = self._file
         new.rule = self.rule
+        new._regex = None
+        new._wildcard_constraints = None
         if new.is_storage:
             new.storage_object._iofile = new
+        return new
+
+    def __copy__(self) -> "_IOFile":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        # The flags live in _file. A plain str there cannot hold flags.
+        if isinstance(self._file, AnnotatedStringInterface):
+            new._file = copy.copy(self._file)
+        else:
+            new._file = AnnotatedString(self._file)
         return new
 
     def is_callable(self) -> bool:
@@ -492,7 +505,13 @@ class _IOFile(AnnotatedStringFormatMixin, str):
     @property
     def multiext_prefix(self):
         multiext_value = get_flag_value(self._file, "multiext")
-        return multiext_value.prefix if multiext_value is not None else None
+        if multiext_value is None:
+            return None
+        prefix = multiext_value.prefix
+        if self.rule is not None:
+            # Match the pathvar expansion applied to the output filename.
+            return self.rule.pathvars.apply(prefix)
+        return prefix
 
     @property
     def should_keep_local(self):
@@ -1061,6 +1080,13 @@ class AnnotatedString(AnnotatedStringFormatMixin, str):
         new.callable = self.callable
         return new
 
+    def __copy__(self) -> "AnnotatedString":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        new.flags = self.flags.copy()
+        return new
+
     def is_callable(self) -> bool:
         return self.callable is not None
 
@@ -1089,6 +1115,10 @@ def is_flagged(value: MaybeAnnotated, flag: str) -> bool:
 
 def flag(value, flag_type, flag_value: Any = True):
     if isinstance(value, AnnotatedStringInterface):
+        # Flag a copy, not value itself: value can be in use elsewhere and has
+        # to keep its flags there. E.g. ancient(rules.a.output) must not make
+        # the output of rule a ancient (#4166).
+        value = copy.copy(value)
         value.flags[flag_type] = flag_value
         return value
     if not_iterable(value):

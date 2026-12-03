@@ -1,0 +1,26 @@
+rule A:
+    input:
+        "input_A.txt",
+    output:
+        "output_A.txt",
+    shell:
+        "cp {input} {output}"
+
+
+rule B:
+    input:
+        ancient(rules.A.output),
+    output:
+        "output_B.txt",
+    shell:
+        "cp {input} {output}"
+
+
+rule C:
+    input:
+        rules.A.output,
+        rules.B.output,
+    output:
+        "output_C.txt",
+    shell:
+        "cat {input} > {output}"
