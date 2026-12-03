@@ -280,7 +280,7 @@ def test_ancient():
 def test_ancient_cli():
     run(
         dpath("test_ancient_cli"),
-        shellcmd="snakemake --consider-ancient A=0 B=x --cores 1",
+        shellcmd="snakemake --consider-ancient A=0 B=x C=0 D=y --cores 1",
     )
 
 
@@ -3984,6 +3984,20 @@ def test_github_issue4376():
         check_md5=False,
         deployment_method={"conda"},
     )
+
+
+def test_github_issue4166():
+    # Rule B has ancient(rules.A.output) as input, rule C has rules.A.output.
+    # After input_A.txt changes, A and C have to rerun, B does not.
+    path = dpath("test_github_issue4166")
+    tmpdir = run(path, targets=["output_C.txt"], check_results=False, cleanup=False)
+    # Date the outputs in the past, such that the changed input is newer than
+    # them, whatever the resolution of the file system timestamps.
+    past = time.time() - 60
+    for f in ("output_A.txt", "output_B.txt", "output_C.txt"):
+        os.utime(tmpdir / f, (past, past))
+    (tmpdir / "input_A.txt").write_text("2\n")
+    run(path, targets=["output_C.txt"], tmpdir=tmpdir)
 
 
 @skip_on_windows
