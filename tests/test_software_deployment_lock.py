@@ -240,6 +240,33 @@ def test_refresher_keeps_lock_during_long_deployment(env, monkeypatch):
     assert is_deployed(env)
 
 
+def test_refresher_continues_after_os_error(monkeypatch):
+    # One failed refresh, for example a temporary NFS error, must not stop the
+    # refresher. Else the lock expires while the deployment runs.
+    monkeypatch.setattr(deployment, "DEPLOYMENT_LOCK_LIFETIME", timedelta(seconds=0.1))
+    mock_logger = MagicMock()
+    monkeypatch.setattr(deployment, "logger", mock_logger)
+    stop = threading.Event()
+    calls = []
+
+    def refresh():
+        calls.append(None)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, "Input/output error")
+        stop.set()
+
+    lock = SimpleNamespace(refresh=refresh, lockfile="abc123.lock")
+    thread = threading.Thread(
+        target=deployment._refresh_deployment_lock, args=(lock, stop)
+    )
+    thread.start()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert len(calls) == 2
+    assert mock_logger.warning.call_count == 1
+    assert "abc123.lock" in mock_logger.warning.call_args[0][0]
+
+
 def test_lost_lock_raises_and_writes_no_flag(env):
     env.during_deploy = lambda: os.unlink(get_deployment_lock_file(env))
     with pytest.raises(WorkflowError, match="Lost deployment lock"):

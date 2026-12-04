@@ -66,6 +66,10 @@ def _refresh_deployment_lock(lock: Lock, stop: threading.Event) -> None:
         except NotLockedError:
             # The caller checks lock.is_locked before it writes the done flag.
             return
+        except OSError as e:
+            # For example, a temporary NFS error. Try again at the next
+            # lock refresh interval, so that one error does not let the lock expire.
+            logger.warning(f"Could not refresh deployment lock {lock.lockfile}: {e}")
 
 
 @asynccontextmanager
