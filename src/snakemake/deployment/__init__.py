@@ -246,7 +246,10 @@ class SoftwareDeploymentManager:
             # Check the lock file if any run has not taken over this deployment
             lost_lock = WorkflowError(
                 f"Lost deployment lock {get_deployment_lock_file(env)} during "
-                "deployment. The environment is not marked as complete."
+                "deployment. The environment is not marked as complete. "
+                "This process was likely stalled for over half a minute, "
+                "for example by CTRL-Z or the GIL, and another run took over the "
+                "deployment. Simply restart this process."
             )
             if not lock.is_locked:
                 raise lost_lock
