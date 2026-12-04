@@ -4,6 +4,7 @@ __email__ = "johannes.koester@uni-due.de"
 __license__ = "MIT"
 
 from pathlib import Path
+import errno
 import posixpath
 import re
 import os
@@ -344,9 +345,15 @@ class HostedGitRepo:
                 # move is atomic if repo_clone does not exist, so we can safely move
                 # the directory to the final location
                 os.rename(tmpdir, self.repo_clone)
-            except FileExistsError:
-                # another process won the race
-                shutil.rmtree(tmpdir)
+            except OSError as e:
+                # another process won the race: POSIX raises ENOTEMPTY (or EEXIST)
+                # when the target is a non-empty directory
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                if not (
+                    self.repo_clone.exists()
+                    and e.errno in (errno.ENOTEMPTY, errno.EEXIST)
+                ):
+                    raise
             self._fetched = True
 
             self._repo = Repo(self.repo_clone)
