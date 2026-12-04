@@ -18,9 +18,9 @@ from snakemake.sourcecache import (
     HostedGitRepo,
     LocalGitFile,
     SourceCache,
-    _redact_url_secrets,
     infer_source_file,
 )
+from snakemake.common.urls import redact_url_secrets
 
 GIT_FILE_CONTENTS = {
     "non_utf8.bin": b"\x87\x00\xff\n",
@@ -470,4 +470,4 @@ def test_exists_does_not_log_url_credentials(tmp_path, caplog, url, expected):
     ],
 )
 def test_redact_url_secrets(url, expected):
-    assert _redact_url_secrets(url) == expected
+    assert redact_url_secrets(url) == expected
