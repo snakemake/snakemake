@@ -149,7 +149,8 @@ class FileBackupMixin:
         if path.is_dir():
             shutil.copytree(path, backup_path)
         else:
-            shutil.copy(path, backup_path)
+            # copy2 (also used by copytree) preserves the modification time
+            shutil.copy2(path, backup_path)
 
     def restore_output(self, path: Path) -> bool:
         backup_path = self._get_backup_path(path)
@@ -163,7 +164,7 @@ class FileBackupMixin:
             shutil.rmtree(backup_path)
             return True
         else:
-            shutil.copy(backup_path, path)
+            shutil.copy2(backup_path, path)
             backup_path.unlink()
             return True
 
@@ -376,11 +377,19 @@ class PersistenceBase(
     def metadata(self, target: Any) -> MetadataRecord | None:
         return self._read_record(self._get_key(target))
 
-    def cleanup_metadata(self, target: Any) -> bool:
+    def cleanup_metadata(
+        self,
+        target: Any,
+        remove_incomplete_marker: bool = True,
+        remove_record: bool = True,
+    ) -> bool:
         self._clear_cache()
         key = self._get_key(target)
-        self._unmark_incomplete(key)
-        return self._delete_record(key)
+        if remove_incomplete_marker:
+            self._unmark_incomplete(key)
+        if remove_record:
+            return self._delete_record(key)
+        return False
 
     def started(self, job: Any, external_jobid: str | None = None) -> None:
         self._clear_cache()
@@ -530,9 +539,9 @@ class PersistenceBase(
     def deactivate_cache(self) -> None:
         self._clear_cache()
 
-    def cleanup(self, job: Any) -> None:
+    def cleanup(self, job: Any, remove_incomplete_marker: bool = True) -> None:
         for f in job.output:
-            self.cleanup_metadata(f)
+            self.cleanup_metadata(f, remove_incomplete_marker=remove_incomplete_marker)
 
     def has_metadata(self, job: Any) -> bool:
         return all(self.metadata(path) is not None for path in job.output)
