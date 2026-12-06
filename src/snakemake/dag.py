@@ -3430,6 +3430,7 @@ class WrapperProcessor(DAGProcessorBase):
                 job.rule.wrapper,
                 self.dag.workflow.sourcecache,
                 self.dag.workflow.workflow_settings.wrapper_prefix,
+                basedir=job.rule.basedir,
             )
             if script is None:
                 raise WorkflowError(

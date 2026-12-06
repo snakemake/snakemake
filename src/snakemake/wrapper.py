@@ -9,9 +9,15 @@ import re
 from typing import Optional, Dict
 from snakemake.exceptions import WorkflowError
 from snakemake.script import script
-from snakemake.sourcecache import GithubFile, SourceCache, infer_source_file
+from snakemake.logging import logger
+from snakemake.sourcecache import (
+    GithubFile,
+    LocalSourceFile,
+    SourceCache,
+    SourceFile,
+    infer_source_file,
+)
 from snakemake.executors.local import RunArgs
-from snakemake.sourcecache import SourceFile
 from snakemake_interface_software_deployment_plugins import EnvSpecSourceFile
 
 if TYPE_CHECKING:
@@ -88,6 +94,25 @@ def find_extension(
     return errors
 
 
+def resolve_local_wrapper(path: str, sourcecache: SourceCache) -> str:
+    """Pin a legacy workdir-relative wrapper before the job changes directory."""
+    if not path.startswith("file:"):
+        return path
+    source = infer_source_file(path)
+    if not isinstance(source, LocalSourceFile) or source.isabs():
+        return path
+
+    workdir_source = source.abspath()
+    candidate = find_extension(workdir_source, sourcecache)
+    if isinstance(candidate, SourceFile) and sourcecache.exists(candidate):
+        logger.warning(
+            f"Local wrapper {path!r} was found relative to the working directory. "
+            "Specify its path relative to the Snakefile that declares the rule."
+        )
+        return f"file://{workdir_source.path}"
+    return path
+
+
 def get_script(
     path, sourcecache: SourceCache, prefix=None, basedir=None
 ) -> SourceFile | Dict[str, str]:
@@ -130,12 +155,16 @@ def wrapper(
     the given path + wrapper.(py|R|Rmd) and execute it.
     """
     assert path is not None
+    if path.startswith("file:"):
+        # Rule registration has already selected the local wrapper for this job.
+        path = run_args.job_rule.wrapper
     script_source = get_script(
         path,
         SourceCache(
             run_args.cache_path, runtime_cache_path=run_args.runtime_cache_path
         ),
         prefix=run_args.wrapper_prefix,
+        basedir=run_args.basedir,
     )
     if not isinstance(script_source, SourceFile):
         raise WorkflowError(
