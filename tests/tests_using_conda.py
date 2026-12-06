@@ -306,7 +306,7 @@ def test_r_wrapper():
     )
     run(
         dpath("test_r_wrapper"),
-        deployment_method={DeploymentMethod.CONDA},
+        deployment_method={"conda"},
         check_results=False,
     )
 
