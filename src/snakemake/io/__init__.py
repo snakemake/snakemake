@@ -40,7 +40,7 @@ from typing import (
 from snakemake_interface_common.utils import lchmod
 from snakemake_interface_common.utils import lutime as lutime_raw
 from snakemake_interface_common.utils import not_iterable
-from snakemake_interface_common.io import AnnotatedStringInterface
+from snakemake_interface_common.io import AnnotatedStringInterface, AccessPattern
 from snakemake_interface_storage_plugins.io import (
     WILDCARD_REGEX,
     IOCacheStorageInterface,
@@ -48,9 +48,8 @@ from snakemake_interface_storage_plugins.io import (
     get_constant_prefix,
 )
 from snakemake_interface_storage_plugins.exceptions import FileOrDirectoryNotFoundError
-
-from snakemake.common import (
-    ON_WINDOWS,
+from snakemake.common.constants import ON_WINDOWS
+from snakemake.common.misc import (
     get_input_function_aux_params,
     is_namedtuple_instance,
 )
@@ -275,7 +274,35 @@ def iocache(
     return wrapper
 
 
-class _IOFile(str, AnnotatedStringInterface):
+class AnnotatedStringFormatMixin(AnnotatedStringInterface):
+    """Mixin for str subclasses that carry flags (e.g. temp(), directory()) via
+    AnnotatedStringInterface. Overrides str.format() to carry those flags over to the
+    formatted result, instead of silently dropping them as plain str.format() would.
+
+    Must precede str in the MRO of the concrete class (i.e. `class Foo(Mixin, str)`,
+    not `class Foo(str, Mixin)`), otherwise str.format() would shadow this override.
+    """
+
+    def _storage_format_error_msg(self) -> str:
+        return (
+            f"Cannot call .format() on storage-flagged value '{self}': str.format() "
+            "has no notion of storage.s3() and similar flags, and would leave the "
+            "storage query out of sync with the substituted wildcards."
+        )
+
+    def format(self, *args, **kwargs):
+        if self.is_flagged("storage_object"):
+            raise WorkflowError(self._storage_format_error_msg())
+        # narrows self for the type checker: this mixin is only valid on str subclasses
+        assert isinstance(self, str)
+        formatted = str.format(self, *args, **kwargs)
+        if self.flags:
+            formatted = AnnotatedString(formatted)
+            formatted.flags = self.flags.copy()
+        return formatted
+
+
+class _IOFile(AnnotatedStringFormatMixin, str):
     """
     A file that is either input or output of a rule.
     """
@@ -333,12 +360,30 @@ class _IOFile(str, AnnotatedStringInterface):
         new._is_callable = self._is_callable
         new._file = self._file
         new.rule = self.rule
+        new._regex = None
+        new._wildcard_constraints = None
         if new.is_storage:
             new.storage_object._iofile = new
         return new
 
+    def __copy__(self) -> "_IOFile":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        # The flags live in _file. A plain str there cannot hold flags.
+        if isinstance(self._file, AnnotatedStringInterface):
+            new._file = copy.copy(self._file)
+        else:
+            new._file = AnnotatedString(self._file)
+        return new
+
     def is_callable(self) -> bool:
         return self._is_callable
+
+    def access_pattern(self) -> Optional[AccessPattern]:
+        from snakemake.io.flags.access_patterns import STORE_KEY
+
+        return self.flags.get(STORE_KEY)
 
     async def inventory(self):
         """Starting from the given file, try to cache as much existence and
@@ -460,7 +505,13 @@ class _IOFile(str, AnnotatedStringInterface):
     @property
     def multiext_prefix(self):
         multiext_value = get_flag_value(self._file, "multiext")
-        return multiext_value.prefix if multiext_value is not None else None
+        if multiext_value is None:
+            return None
+        prefix = multiext_value.prefix
+        if self.rule is not None:
+            # Match the pathvar expansion applied to the output filename.
+            return self.rule.pathvars.apply(prefix)
+        return prefix
 
     @property
     def should_keep_local(self):
@@ -896,6 +947,17 @@ class _IOFile(str, AnnotatedStringInterface):
             with open(file, "w") as f:
                 pass
 
+    def _storage_format_error_msg(self) -> str:
+        # storage_object is excluded from format(): it embeds its own query string,
+        # which apply_wildcards() rebuilds consistently with the substituted wildcards.
+        # str.format() has no notion of that, so a storage-flagged file cannot be
+        # formatted this way and must go through apply_wildcards() instead.
+        return (
+            super()._storage_format_error_msg()
+            + " Use .apply_wildcards(wildcards_dict) instead, which rebuilds the "
+            "storage query correctly."
+        )
+
     def apply_wildcards(self, wildcards):
         f = self._file
 
@@ -1007,7 +1069,7 @@ class _IOFile(str, AnnotatedStringInterface):
         return self._file.__hash__()
 
 
-class AnnotatedString(str, AnnotatedStringInterface):
+class AnnotatedString(AnnotatedStringFormatMixin, str):
     def __init__(self, value):
         self._flags = {}
         self.callable = value if is_callable(value) else None
@@ -1016,6 +1078,13 @@ class AnnotatedString(str, AnnotatedStringInterface):
         new = str.__new__(self.__class__, new_value)
         new.flags = self.flags
         new.callable = self.callable
+        return new
+
+    def __copy__(self) -> "AnnotatedString":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        new.flags = self.flags.copy()
         return new
 
     def is_callable(self) -> bool:
@@ -1029,6 +1098,11 @@ class AnnotatedString(str, AnnotatedStringInterface):
     def flags(self, value):
         self._flags = value
 
+    def access_pattern(self) -> Optional[AccessPattern]:
+        from snakemake.io.flags.access_patterns import STORE_KEY
+
+        return self.flags.get(STORE_KEY)
+
 
 MaybeAnnotated = Union[AnnotatedStringInterface, str, Callable]
 
@@ -1041,6 +1115,10 @@ def is_flagged(value: MaybeAnnotated, flag: str) -> bool:
 
 def flag(value, flag_type, flag_value: Any = True):
     if isinstance(value, AnnotatedStringInterface):
+        # Flag a copy, not value itself: value can be in use elsewhere and has
+        # to keep its flags there. E.g. ancient(rules.a.output) must not make
+        # the output of rule a ancient (#4166).
+        value = copy.copy(value)
         value.flags[flag_type] = flag_value
         return value
     if not_iterable(value):
@@ -1211,7 +1289,7 @@ def contains_wildcard_constraints(pattern):
 
 
 async def remove(file, remove_non_empty_dir=False, only_local=False):
-    if not only_local and file.is_storage and file.should_not_be_retrieved_from_storage:
+    if not only_local and file.is_storage:
         if await file.exists_in_storage():
             await file.storage_object.managed_remove()
     elif os.path.isdir(file) and not os.path.islink(file):

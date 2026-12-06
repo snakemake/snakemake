@@ -1,5 +1,6 @@
 import functools
 import os
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Iterable
@@ -10,9 +11,11 @@ from sqlalchemy import (
     select,
     delete,
     event,
+    inspect,
+    text,
 )
 from sqlalchemy.engine.url import make_url, URL
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Session
 from sqlmodel import SQLModel, Field
 import sqlite3
@@ -50,8 +53,6 @@ class DbPersistence(PersistenceBase):
         self,
         nolock=False,
         dag=None,
-        conda_prefix=None,
-        singularity_prefix=None,
         shadow_prefix=None,
         warn_only=False,
         path: Path | None = None,
@@ -60,8 +61,6 @@ class DbPersistence(PersistenceBase):
         super().__init__(
             nolock=nolock,
             dag=dag,
-            conda_prefix=conda_prefix,
-            singularity_prefix=singularity_prefix,
             shadow_prefix=shadow_prefix,
             warn_only=warn_only,
             path=path,
@@ -92,6 +91,39 @@ class DbPersistence(PersistenceBase):
         self._attach_sqlite_pragmas(is_network_fs, busy_timeout)
 
         SQLModel.metadata.create_all(self.engine)
+        self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        """
+        Upgrades tables written by older Snakemake versions, since create_all()
+        never alters existing tables. Add one idempotent step per schema change.
+        """
+
+        def get_columns():
+            return {
+                col["name"]
+                for col in inspect(self.engine).get_columns("snakemake_metadata")
+            }
+
+        columns = get_columns()
+        with self.engine.begin() as conn:
+
+            def ensure_column(name, dtype):
+                if name not in columns:
+                    try:
+                        conn.execute(
+                            text(
+                                f"ALTER TABLE snakemake_metadata ADD COLUMN {name} {dtype}"
+                            )
+                        )
+                    except (OperationalError, ProgrammingError):
+                        conn.rollback()
+                        if name not in get_columns():
+                            # Column still does not exist after attempted addition, raise error.
+                            # Otherwise, the OperationalError was due to a concurrent column addition, so we can ignore it.
+                            raise
+
+            ensure_column("software", "JSON")  # added in #3339
 
     def _check_network_fs(self, parsed_url: URL) -> bool:
         """
@@ -217,8 +249,13 @@ class DbPersistence(PersistenceBase):
             ) or MetadataRecordORM(namespace=self.namespace, target=key)
             record.incomplete = True
             record.external_jobid = external_jobid
+            record.starttime = time.time()
             session.add(record)
             session.commit()
+
+    def _get_recorded_starttime(self, key: str) -> float | None:
+        record = self._read_record(key)
+        return record.starttime if record else None
 
     def _unmark_incomplete(self, key: str) -> None:
         self._invalidate_cache(key)

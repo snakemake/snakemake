@@ -36,7 +36,7 @@ import humanfriendly
 from humanfriendly import InvalidTimespan, InvalidSize, parse_size, parse_timespan
 from snakemake_interface_storage_plugins.exceptions import FileOrDirectoryNotFoundError
 
-from snakemake.common import (
+from snakemake.common.misc import (
     get_input_function_aux_params,
     mb_to_mib,
     mib_to_mb,
@@ -620,7 +620,7 @@ class Resource:
         ======
         ResourceTypeError:
             if conversion is attempted on a str resource (or a callable that returns a
-            str/None).
+            str).
         """
         return self.__class__(
             f"{self.name.removesuffix('_mb')}_mib",
@@ -644,7 +644,7 @@ class Resource:
         ======
         ResourceTypeError:
             if conversion is attempted on a str resource (or a callable that returns a
-            str/None).
+            str).
         """
         if self.is_evaluable():
             # Use builtin error type as this should not happen
@@ -672,7 +672,8 @@ class Resource:
         @ft.wraps(self._evaluator)
         def inner(*args: Any, **kwargs: Any):
             result = self._evaluator(*args, **kwargs)  # type: ignore (self._evaluator should never change)
-            if isinstance(result, TBDString):
+            # None leaves the resource unset, and a callable may return it
+            if isinstance(result, TBDString) or result is None:
                 return result
             if not isinstance(result, (int, float)):
                 raise ResourceConversionError.format_evaluated(self.name, result)
@@ -694,7 +695,7 @@ class Resource:
         ======
         ResourceTypeError:
             if conversion is attempted on a str resource (or a callable that returns a
-            str/None).
+            str).
         """
         if self.name.endswith("_mb"):
             # using _convert_units with the identity lets us validate that the resource
@@ -868,25 +869,26 @@ class Resource:
         """
         if isinstance(value, str) and not isinstance(value, TBDString):
             stripped = value.strip("'\"")
-            err_msg = (
-                f"Resource '{name}' with value {value!r} could not be parsed as "
-                "{unit}"
-            )
-
             if name in SizedResources:
                 if stripped.isdecimal():
                     return int(stripped)
                 try:
                     return max(int(math.ceil(parse_size(stripped) / 1e6)), 1)
                 except InvalidSize as err:
-                    raise WorkflowError(err_msg.format(unit="size in MB")) from err
+                    raise WorkflowError(
+                        f"Resource '{name}' with value {value!r} "
+                        "could not be parsed as size in MB"
+                    ) from err
             elif name in TimeResources:
                 if stripped.isdecimal():
                     return int(stripped)
                 try:
                     return max(int(round(parse_timespan(stripped)) / 60), 1)
                 except InvalidTimespan as err:
-                    raise WorkflowError(err_msg.format(unit="minutes")) from err
+                    raise WorkflowError(
+                        f"Resource '{name}' with value {value!r} "
+                        "could not be parsed as minutes"
+                    ) from err
         return value
 
 

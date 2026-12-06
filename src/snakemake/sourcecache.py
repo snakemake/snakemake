@@ -3,6 +3,7 @@ __copyright__ = "Copyright 2022, Johannes Köster"
 __email__ = "johannes.koester@uni-due.de"
 __license__ = "MIT"
 
+import errno
 from pathlib import Path
 import posixpath
 import re
@@ -20,7 +21,7 @@ from urllib.parse import quote, unquote
 
 from snakemake import utils
 from snakemake.utils import format
-from snakemake.common import (
+from snakemake.common.misc import (
     ON_WINDOWS,
     LockFreeWritableFile,
     is_local_file,
@@ -29,6 +30,7 @@ from snakemake.common import (
 )
 from snakemake.exceptions import WorkflowError, SourceFileError
 from snakemake.common.git import split_git_path
+from snakemake.common.urls import redact_url_secrets
 from snakemake.logging import logger
 from snakemake.io import check
 
@@ -331,25 +333,44 @@ class HostedGitRepo:
             # lock-free cloning of the repository
             logger.info(f"Cloning {host}/{repo} to {self.repo_clone}")
             self.repo_clone.parent.mkdir(parents=True, exist_ok=True)
-            tmpdir = tempfile.mkdtemp(prefix=f"{self.repo_clone}.")
-            # the clone is not atomic, hence we do that in a temporary directory
-            # We only want the database, thus we create a bare clone
-            try:
-                Repo.clone_from(repo_url, to_path=tmpdir, bare=True)
-            except Exception:
-                # clean up on any exception
-                shutil.rmtree(tmpdir)
-                raise
-            try:
-                # move is atomic if repo_clone does not exist, so we can safely move
-                # the directory to the final location
-                os.rename(tmpdir, self.repo_clone)
-            except FileExistsError:
-                # another process won the race
-                shutil.rmtree(tmpdir)
+            self._clone(repo_url, auth)
             self._fetched = True
 
             self._repo = Repo(self.repo_clone)
+
+    @retry(
+        wait=wait_exponential(multiplier=2, min=3),
+        stop=stop_after_attempt(3),
+        reraise=True,
+    )
+    def _clone(self, repo_url: str, auth: str) -> None:
+        from git import Repo
+
+        if self.repo_clone.exists():
+            # another process has cloned the repository during an earlier attempt
+            return
+        # the clone is not atomic, hence we do that in a temporary directory
+        tmpdir = tempfile.mkdtemp(prefix=f"{self.repo_clone}.")
+        try:
+            # We only want the database, thus we create a bare clone
+            Repo.clone_from(repo_url, to_path=tmpdir, bare=True)
+        except Exception as e:
+            # clean up on any exception
+            shutil.rmtree(tmpdir)
+            # The error message contains the URL, thus remove the credentials.
+            msg = str(e).replace(auth, "") if auth else str(e)
+            raise WorkflowError(
+                f"Failed to clone {self.host}/{self.repo_name}: {msg}"
+            ) from None
+        try:
+            # move is atomic if repo_clone does not exist, so we can safely move
+            # the directory to the final location
+            os.rename(tmpdir, self.repo_clone)
+        except OSError as e:
+            # cleanup, then ignore the error if another process won the race
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
 
     def ref_exists(self, commit: Optional[str], branch_or_tag: Optional[str]):
         import git
@@ -592,7 +613,11 @@ class HostingProviderFile(SourceFile):
 
         try:
             return io.BytesIO(
-                self.hosted_repo.repo.git.show(f"{self.ref}:{self.path}").encode()
+                self.hosted_repo.repo.git.show(
+                    f"{self.ref}:{self.path}",
+                    stdout_as_string=False,
+                    strip_newline_in_stdout=False,
+                )
             )
         except git.GitCommandError as e:
             msg = f"Failed to get git source file {self.repo}:{self.path}: {e}. "
@@ -806,7 +831,7 @@ class SourceCache:
         return self._runtime_cache_path or self.runtime_cache.name
 
     def open(self, source_file, mode="r"):
-        cache_entry = self._cache(source_file)
+        cache_entry = self.cache(source_file)
         return self._open(LocalSourceFile(cache_entry), mode, encoding="utf-8")
 
     def exists(self, source_file) -> bool:
@@ -814,19 +839,23 @@ class SourceCache:
         # files in order to be able to distinguish the whether the item really does
         # not exist or is just temporarily not readable.
         try:
-            self._cache(source_file)
-        except Exception:
+            self.cache(source_file)
+        except Exception as e:
+            # Log only the type of the exception, since its message can contain
+            # secrets that are not in a URL (e.g. from a header).
+            url = redact_url_secrets(source_file.get_path_or_uri(secret_free=True))
+            logger.debug(f"Source file {url} is not accessible ({type(e).__name__}).")
             return False
         return True
 
     def try_access(self, source_file):
-        self._cache(source_file)
+        self.cache(source_file)
 
     def get_path(self, source_file):
-        cache_entry = self._cache(source_file)
+        cache_entry = self.cache(source_file)
         return str(cache_entry)
 
-    def _cache_entry(self, source_file: SourceFile) -> Path:
+    def cache_entry(self, source_file: SourceFile) -> Path:
         if isinstance(source_file, HostingProviderFile):
             source_file.cache_path = self.cache_path
 
@@ -840,8 +869,8 @@ class SourceCache:
             # check runtime cache
             return Path(self.runtime_cache_path) / file_cache_path
 
-    def _cache(self, source_file: SourceFile):
-        cache_entry = self._cache_entry(source_file)
+    def cache(self, source_file: SourceFile):
+        cache_entry = self.cache_entry(source_file)
         if not cache_entry.exists():
             self._do_cache(source_file, cache_entry)
         return cache_entry
@@ -879,9 +908,11 @@ class SourceCache:
 
             try:
                 return io.BytesIO(
-                    git.Repo(source_file.repo_path)
-                    .git.show(f"{source_file.ref}:{source_file.path}")
-                    .encode()
+                    git.Repo(source_file.repo_path).git.show(
+                        f"{source_file.ref}:{source_file.path}",
+                        stdout_as_string=False,
+                        strip_newline_in_stdout=False,
+                    )
                 )
             except git.GitCommandError as e:
                 raise WorkflowError(
