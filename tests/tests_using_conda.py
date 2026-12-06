@@ -312,11 +312,15 @@ def test_local_wrapper(caplog):
         snakefile="wrapper/Snakefile",
         deployment_method={"conda"},
     )
-    assert "was found relative to the working directory" in caplog.text
+    warning = "was found relative to the working directory"
+    assert warning in caplog.text
+
+    caplog.clear()
     run(
         dpath("test_local_wrapper"),
         deployment_method={"conda"},
     )
+    assert warning not in caplog.text
 
 
 @skip_on_windows

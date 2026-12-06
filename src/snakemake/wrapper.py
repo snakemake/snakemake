@@ -94,7 +94,9 @@ def find_extension(
     return errors
 
 
-def resolve_local_wrapper(path: str, sourcecache: SourceCache) -> str:
+def resolve_local_wrapper(
+    path: str, sourcecache: SourceCache, basedir: SourceFile
+) -> str:
     """Pin a legacy workdir-relative wrapper before the job changes directory."""
     if not path.startswith("file:"):
         return path
@@ -105,6 +107,12 @@ def resolve_local_wrapper(path: str, sourcecache: SourceCache) -> str:
     workdir_source = source.abspath()
     candidate = find_extension(workdir_source, sourcecache)
     if isinstance(candidate, SourceFile) and sourcecache.exists(candidate):
+        if isinstance(basedir, LocalSourceFile):
+            import os
+
+            rule_source = basedir.join(source)
+            if os.path.realpath(workdir_source) == os.path.realpath(rule_source):
+                return path
         logger.warning(
             f"Local wrapper {path!r} was found relative to the working directory. "
             "Specify its path relative to the Snakefile that declares the rule."

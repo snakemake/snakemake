@@ -2010,7 +2010,7 @@ class Workflow(WorkflowExecutorInterface):
 
             if ruleinfo.wrapper:
                 ruleinfo.wrapper = snakemake.wrapper.resolve_local_wrapper(
-                    ruleinfo.wrapper, self.sourcecache
+                    ruleinfo.wrapper, self.sourcecache, self.current_basedir
                 )
 
             if ruleinfo.wrapper and not ruleinfo.conda_env:
