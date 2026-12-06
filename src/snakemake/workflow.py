@@ -2018,7 +2018,7 @@ class Workflow(WorkflowExecutorInterface):
                     ruleinfo.wrapper,
                     sourcecache=self.sourcecache,
                     prefix=self.workflow_settings.wrapper_prefix,
-                    basedir=self.current_basedir
+                    basedir=self.current_basedir,
                 )
 
             def check_may_use_software_deployment(method):

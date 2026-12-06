@@ -95,7 +95,9 @@ def get_script(
     return find_extension(path, sourcecache)
 
 
-def get_conda_env(path, sourcecache: SourceCache, prefix=None, basedir=None) -> "CondaEnvSpec":
+def get_conda_env(
+    path, sourcecache: SourceCache, prefix=None, basedir=None
+) -> "CondaEnvSpec":
     from snakemake_software_deployment_plugin_conda import EnvSpec as CondaEnvSpec
 
     path = get_path(path, prefix=prefix, basedir=basedir)
