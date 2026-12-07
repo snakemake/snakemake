@@ -3441,11 +3441,46 @@ class WrapperProcessor(DAGProcessorBase):
 class ScriptProcessor(DAGProcessorBase):
     script_type = "script"
 
+    def is_job_input(self, job: Job, source_file: SourceFile) -> bool:
+        """Return True if the source file is one of the input files of the job.
+
+        Such a file is delivered to the job like any other input: by another job
+        of the workflow, by a storage, or by the filesystem -- wherever the two
+        jobs run. It cannot be accessed here: when the DAG is postprocessed it may
+        not exist yet, may not have been retrieved yet, or may still have the
+        content of a previous run, which would then be cached and be what the job
+        executes. It is retrieved when the job is executed instead, once its
+        inputs are in place.
+
+        The source is matched against an input by its storage query, or by the
+        path of its local copy.
+        """
+        source = source_file.get_path_or_uri(secret_free=True)
+        local_source = (
+            os.path.abspath(source)
+            if isinstance(source_file, LocalSourceFile)
+            else None
+        )
+        for f in job.input:
+            if getattr(f, "is_storage", False) and f.storage_object.query == source:
+                return True
+            if local_source is not None and os.path.abspath(str(f)) == local_source:
+                return True
+        return False
+
     def process_job(self, job: Job) -> None:
         if getattr(job, f"is_{self.script_type}"):
             script_entry = getattr(job.rule, self.script_type)
             if isinstance(script_entry, Path):
                 script_entry = str(script_entry)
+
+            if self.is_job_input(
+                job,
+                script.get_source_file(
+                    script_entry, job.rule.basedir, job.wildcards, job.params
+                ),
+            ):
+                return
 
             script_sourcefile, _, _, _, _ = script.get_source(
                 script_entry,

@@ -2120,6 +2120,95 @@ def test_jupyter_notebook():
     run(dpath("test_jupyter_notebook"), deployment_method={"conda"})
 
 
+def test_jupyter_notebook_generated():
+    # the notebook is the output of another rule (issue #4236)
+    run(dpath("test_jupyter_notebook_generated"), deployment_method={"conda"})
+
+
+def test_script_generated():
+    # the script is the output of another rule (issue #4236)
+    run(dpath("test_script_generated"))
+
+
+def _rerun_with_updated_template(tmpdir, template, result, **kwargs):
+    """Second run of a workflow whose script is generated from a template, after a
+    change of the template: the job must execute the regenerated script, not the
+    one of the first run (issue #4236)."""
+    template = Path(tmpdir) / template
+    # the template must come out newer than the script of the first run, whatever
+    # the resolution of the timestamps of the filesystem
+    time.sleep(1.5)
+    template.write_text(
+        'with open(snakemake.output.outfile, "w") as fd:\n'
+        '    fd.write("result of the updated script")\n'
+    )
+    try:
+        run(tmpdir, no_tmpdir=True, check_results=False, **kwargs)
+        assert (Path(tmpdir) / result).read_text() == "result of the updated script"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_script_generated_updated():
+    # the generated script exists from a previous run and its source changes
+    tmpdir = run(dpath("test_script_generated"), cleanup=False)
+    _rerun_with_updated_template(tmpdir, "script.py.template", "result.txt")
+
+
+def _run_script_generated_storage(path=None, **kwargs):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        return run(
+            dpath("test_script_generated_storage") if path is None else path,
+            cluster="./qsub",
+            default_storage_provider="fs",
+            default_storage_prefix="fs-storage",
+            remote_job_local_storage_prefix=Path(tmpdir) / "remotejobs/$JOBID",
+            local_storage_prefix=Path(tmpdir) / "localjobs",
+            shared_fs_usage=[
+                SharedFSUsage.PERSISTENCE,
+                SharedFSUsage.SOURCE_CACHE,
+                SharedFSUsage.SOURCES,
+            ],
+            **kwargs,
+        )
+
+
+@skip_on_windows  # OS agnostic
+def test_script_generated_storage():
+    # the script is the output of another rule (issue #4236): the producer and the
+    # consumer are separate remote jobs, each with its own local copy of the storage
+    _run_script_generated_storage()
+
+
+@skip_on_windows  # OS agnostic
+def test_script_generated_storage_updated():
+    # the generated script is in the storage from a previous run and its source
+    # changes: separate remote jobs, each with its own local copy of the storage
+    tmpdir = _run_script_generated_storage(cleanup=False)
+    with tempfile.TemporaryDirectory() as local_storage:
+        _rerun_with_updated_template(
+            tmpdir,
+            "fs-storage/script.py.template",
+            "fs-storage/result.txt",
+            cluster="./qsub",
+            default_storage_provider="fs",
+            default_storage_prefix="fs-storage",
+            remote_job_local_storage_prefix=Path(local_storage) / "remotejobs/$JOBID",
+            local_storage_prefix=Path(local_storage) / "localjobs",
+            shared_fs_usage=[
+                SharedFSUsage.PERSISTENCE,
+                SharedFSUsage.SOURCE_CACHE,
+                SharedFSUsage.SOURCES,
+            ],
+        )
+
+
+@skip_on_windows  # OS agnostic
+def test_script_generated_storage_local_consumer():
+    # the same, the producer being a remote job and the consumer a local rule
+    _run_script_generated_storage(config={"local_consumer": True})
+
+
 # TODO re-enable as soon as possible. The test currently fails because nbconvert
 # changes the working directory to the notebook directory but before resolves the
 # python path to a local path. It then cannot find the python executable later
