@@ -24,3 +24,7 @@ Finally, Snakemake workflows can entail a description of required software, whic
 **Homepage: https://snakemake.github.io**
 
 Copyright (c) 2012-2022 Johannes Köster <johannes.koester@uni-due.com> (see LICENSE)
+
+## Related MCP tools
+
+- [Europe PMC Life Sciences MCP](https://mcpstamp.com/free-servers/europepmc-life-sciences-mcp/) lets AI coding assistants search biomedical publications, abstracts, and citations without an API key.
