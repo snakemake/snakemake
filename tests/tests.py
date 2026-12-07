@@ -21,7 +21,7 @@ from snakemake.exceptions import ResourceDuplicationError
 from snakemake.io import _IOFile
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
-from snakemake.resources import GroupResources, is_ordinary_string, Resources
+from snakemake.resources import GroupResources, is_ordinary_string, Resources, Resource
 from snakemake.scheduling.job_scheduler import JobScheduler
 from snakemake.settings.enums import RerunTrigger, PersistenceBackend
 
@@ -280,7 +280,7 @@ def test_ancient():
 def test_ancient_cli():
     run(
         dpath("test_ancient_cli"),
-        shellcmd="snakemake --consider-ancient A=0 B=x --cores 1",
+        shellcmd="snakemake --consider-ancient A=0 B=x C=0 D=y --cores 1",
     )
 
 
@@ -476,6 +476,69 @@ def test_persistence_backend_db_run_directive_concurrency(tmp_path):
         assert (
             len(records) == 100
         ), f"Expected 100 DB records, but found {len(records)}!"
+
+
+def test_persistence_backend_db_schema_migration(tmp_path):
+    import sqlite3
+    from sqlalchemy import inspect
+    from snakemake.persistence import MetadataRecord
+    from snakemake.persistence.db import LockORM, MetadataRecordORM, SettingsORM
+
+    # tables as written by Snakemake 9.x, keep as is when the ORM classes change
+    schema_9x = """
+    CREATE TABLE snakemake_locks (
+        namespace VARCHAR NOT NULL,
+        file_path VARCHAR NOT NULL,
+        lock_type VARCHAR NOT NULL,
+        PRIMARY KEY (namespace, file_path, lock_type)
+    );
+    CREATE TABLE snakemake_metadata (
+        rule VARCHAR,
+        input JSON,
+        log JSON,
+        shellcmd VARCHAR,
+        params JSON,
+        code VARCHAR,
+        record_format_version INTEGER NOT NULL,
+        conda_env VARCHAR,
+        container_img_url VARCHAR,
+        software_stack_hash VARCHAR,
+        job_hash INTEGER,
+        starttime FLOAT,
+        endtime FLOAT,
+        incomplete BOOLEAN,
+        external_jobid VARCHAR,
+        input_checksums JSON,
+        namespace VARCHAR NOT NULL,
+        target VARCHAR NOT NULL,
+        PRIMARY KEY (namespace, target)
+    );
+    CREATE TABLE snakemake_persistence_db_settings (
+        namespace TEXT PRIMARY KEY, is_network_fs BOOLEAN
+    );
+    """
+    with sqlite3.connect(tmp_path / "metadata.db") as conn:
+        conn.executescript(schema_9x)
+        conn.execute(
+            "INSERT INTO snakemake_metadata (namespace, target, rule, "
+            "record_format_version) VALUES (?, 'old.out', 'a', 7)",
+            (str(tmp_path),),
+        )
+
+    persistence = DbPersistence(path=tmp_path)
+    inspector = inspect(persistence.engine)
+    for orm in (LockORM, MetadataRecordORM, SettingsORM):
+        columns = {col["name"] for col in inspector.get_columns(orm.__tablename__)}
+        missing = set(orm.__table__.columns.keys()) - columns
+        assert not missing, f"add {missing} to DbPersistence._migrate_schema"
+
+    assert persistence._read_record("old.out").rule == "a"
+    persistence._write_record(
+        "new.out", MetadataRecord(rule="b", software=[{"name": "c", "version": "1.0"}])
+    )
+    assert persistence._read_record("new.out").software == [
+        {"name": "c", "version": "1.0"}
+    ]
 
 
 def test_same_wildcard():
@@ -1231,6 +1294,15 @@ def test_group_jobs_resources(mocker):
         disk_mb=100000,
         disk_mib=95368,
     )
+
+
+def test_size_resource_callable_can_return_none():
+    """A size resource callable may return None, leaving the resource unset (#4364)."""
+    resource = Resource("mem_mb", lambda wildcards, attempt: None)
+
+    evaluated = resource.standardize_size().evaluate(wildcards=None, attempt=1)
+
+    assert evaluated.value is None
 
 
 @skip_on_windows
@@ -3201,13 +3273,54 @@ def test_pathvars_cycle():
 
 
 @skip_on_windows
-def test_pathvars_storage():
+def test_pathvars_storage(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
     run(
         dpath("test_pathvars_storage"),
         default_storage_provider="fs",
         default_storage_prefix="storage",
+        cache=["multiext_child"],
         cores=1,
     )
+    assert sorted(path.suffix for path in cache_dir.iterdir()) == [".csv", ".txt"]
+
+
+@skip_on_windows
+def test_pathvars_local_multiext_cache(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    fixture = Path(dpath("test_pathvars_storage"))
+    shutil.copy(fixture / "Snakefile", workdir)
+    shutil.copy(fixture / "storage/input.txt", workdir)
+
+    def run_child():
+        run(
+            workdir,
+            no_tmpdir=True,
+            cleanup=False,
+            check_results=False,
+            targets={"child/result.txt", "child/result.csv"},
+            cache=["multiext_child"],
+        )
+
+    run_child()
+    assert sorted(entry.suffix for entry in cache_dir.iterdir()) == [".csv", ".txt"]
+    for suffix, content in [(".txt", "test\n"), (".csv", "csv\n")]:
+        output = workdir / "child" / f"result{suffix}"
+        assert output.read_text() == content
+        output.unlink()
+
+    # Distinct cached contents prove the second run fetched both files.
+    for entry in cache_dir.iterdir():
+        entry.write_text(entry.suffix)
+    run_child()
+    for suffix in (".txt", ".csv"):
+        assert (workdir / "child" / f"result{suffix}").read_text() == suffix
 
 
 @skip_on_windows  # OS agnostic
@@ -3600,7 +3713,13 @@ def test_github_issue3687():
     target_file = Path(tmpdir) / "dir2/Done"  # type: ignore[arg-type]
     shell("rm -rf {tmpdir}/.snakemake/metadata")
     shell("cp -r {tmpdir}/dir1/D {tmpdir}/")
-    target_file.touch()
+    # Date the output and the new link target in the past, such that the link
+    # created below, and not its target, is newer than the output, whatever the
+    # resolution of the file system timestamps.
+    new_target = Path(tmpdir) / "D"  # type: ignore[arg-type]
+    past = time.time() - 60
+    for path in (target_file, new_target, *new_target.iterdir()):
+        os.utime(path, (past, past))
     timestamp = target_file.stat().st_mtime
     shell("ln -sf ../D {tmpdir}/dir2/")
     run(dpath("test_github_issue3687"), tmpdir=tmpdir, cleanup=False)
@@ -3906,6 +4025,20 @@ def test_github_issue4376():
         check_md5=False,
         deployment_method={"conda"},
     )
+
+
+def test_github_issue4166():
+    # Rule B has ancient(rules.A.output) as input, rule C has rules.A.output.
+    # After input_A.txt changes, A and C have to rerun, B does not.
+    path = dpath("test_github_issue4166")
+    tmpdir = run(path, targets=["output_C.txt"], check_results=False, cleanup=False)
+    # Date the outputs in the past, such that the changed input is newer than
+    # them, whatever the resolution of the file system timestamps.
+    past = time.time() - 60
+    for f in ("output_A.txt", "output_B.txt", "output_C.txt"):
+        os.utime(tmpdir / f, (past, past))
+    (tmpdir / "input_A.txt").write_text("2\n")
+    run(path, targets=["output_C.txt"], tmpdir=tmpdir)
 
 
 @skip_on_windows

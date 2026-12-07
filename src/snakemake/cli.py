@@ -4,6 +4,7 @@ __email__ = "johannes.koester@uni-due.de"
 __license__ = "MIT"
 
 from collections import defaultdict
+from contextlib import contextmanager
 import os
 import re
 import sys
@@ -38,6 +39,8 @@ from snakemake.common.misc import (
 )
 from snakemake.exceptions import (
     CliException,
+    CliParserError,
+    HelpRequested,
     ResourceScopesException,
     print_exception,
 )
@@ -457,7 +460,16 @@ def get_argument_parser(
         "environment for GNU Make-like workflows.",
         formatter_class=snakemake.common.argparse.ArgumentDefaultsHelpFormatter,
         default_config_files=config_files,
+        add_help=False,
         config_file_parser_class=ProfileConfigFileParser,
+    )
+
+    parser.add_argument(
+        "-h",
+        "--help",
+        action=snakemake.common.argparse.HelpAction,
+        nargs=0,
+        help="Show this help message and exit",
     )
 
     group_exec = parser.add_argument_group("EXECUTION")
@@ -1842,6 +1854,12 @@ def get_argument_parser(
             "software environments or caches the assets required by the environments, "
             "then exits.",
         )
+        group_deployment.add_argument(
+            "--cleanup-software-deployment-cache-after-run",
+            "--sdm-cleanup-cache-after-run",
+            action="store_true",
+            help="Cleanup cached assets of software environments after successful (non-dryrun) execution.",
+        )
 
         group_internal.add_argument(
             "--deploy-sources",
@@ -1902,9 +1920,24 @@ def generate_parser_metadata(parser, args):
     return metadata
 
 
+@contextmanager
+def handle_cli_help_and_parser_errors():
+    try:
+        yield
+    except HelpRequested:
+        get_argument_parser(mode=ArgparserMode.FULL).print_help()
+        sys.exit(0)
+    except CliParserError as e:
+        help_msg = get_argument_parser(mode=ArgparserMode.FULL).format_help()
+        print(help_msg, f"Error parsing arguments: {e}", file=sys.stderr, sep="\n")
+        sys.exit(1)
+
+
 def parse_args(argv):
     # first try, parse only known args and deploy eventually requested global dependencies
-    pre_args, _ = get_argument_parser(mode=ArgparserMode.PRE).parse_known_args(argv)
+
+    with handle_cli_help_and_parser_errors():
+        pre_args, _ = get_argument_parser(mode=ArgparserMode.PRE).parse_known_args(argv)
 
     snakefile = resolve_snakefile(pre_args.snakefile, allow_missing=True)
     workflow_profile = None
@@ -1970,9 +2003,11 @@ def parse_args(argv):
 
     # handle runtime dependencies (reparse args to include profiles)
     if profiles:
-        pre_args, _ = get_argument_parser(
-            profiles=profiles, mode=ArgparserMode.PRE
-        ).parse_known_args(argv)
+        with handle_cli_help_and_parser_errors():
+            pre_args, _ = get_argument_parser(
+                profiles=profiles,
+                mode=ArgparserMode.PRE,
+            ).parse_known_args(argv)
 
     deploy_runtime_dependencies = (pre_args.mode != ExecMode.SUBPROCESS) and (
         pre_args.with_pkgs or pre_args.workflow_with_pkgs
@@ -2000,10 +2035,12 @@ def parse_args(argv):
     if profiles and "--" in effective_argv:
         sep_idx = effective_argv.index("--")
         explicit_targets = effective_argv[sep_idx + 1 :]
-        args = parser.parse_args(effective_argv[:sep_idx])
+        with handle_cli_help_and_parser_errors():
+            args = parser.parse_args(effective_argv[:sep_idx])
         args.targets = list(args.targets) + explicit_targets
     else:
-        args = parser.parse_args(argv)
+        with handle_cli_help_and_parser_errors():
+            args = parser.parse_args(effective_argv)
 
     return parser, args
 
@@ -2216,6 +2253,7 @@ def args_to_api(args, parser):
                         not_block_search_path_envvars=args.not_block_search_path_envvars,
                         with_pkgs=args.with_pkgs,
                         workflow_with_pkgs=args.workflow_with_pkgs,
+                        cleanup_cache_after_run=args.cleanup_software_deployment_cache_after_run,
                     ),
                     software_deployment_provider_settings=software_deployment_provider_settings,
                     snakefile=args.snakefile,
