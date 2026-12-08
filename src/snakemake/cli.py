@@ -1114,8 +1114,8 @@ def get_argument_parser(
             metavar="TESTPATH",
             type=Path,
             help="Automatically generate unit tests for each workflow rule. "
-            "This assumes that all input files of each job are already present. "
-            "Jobs without present input files will be skipped (a warning will be issued). "
+            "Jobs must already have all input and output files available locally. "
+            "A warning will be issued for rules with no such job. "
             "For each rule, one test case will be created and, after "
             "successful execution, tests can be run with `pytest TESTPATH`.",
         )
