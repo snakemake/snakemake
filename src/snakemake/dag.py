@@ -3453,18 +3453,21 @@ class ScriptProcessor(DAGProcessorBase):
         inputs are in place.
 
         The source is matched against an input by its storage query, or by the
-        path of its local copy.
+        path of its local copy. The paths are compared with their symbolic links
+        resolved: the source is located from the directory of the Snakefile and
+        the inputs from the working directory, which may name the same directory
+        differently (e.g. /var and /private/var on macOS).
         """
         source = source_file.get_path_or_uri(secret_free=True)
         local_source = (
-            os.path.abspath(source)
+            os.path.realpath(source)
             if isinstance(source_file, LocalSourceFile)
             else None
         )
         for f in job.input:
             if getattr(f, "is_storage", False) and f.storage_object.query == source:
                 return True
-            if local_source is not None and os.path.abspath(str(f)) == local_source:
+            if local_source is not None and os.path.realpath(str(f)) == local_source:
                 return True
         return False
 
