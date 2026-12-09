@@ -95,6 +95,10 @@ class RuntimeDependencyManager:
             )
 
     def deploy_packages(self) -> None:
+        if not any(self._packages.values()):
+            # Nothing requested: do not require uv.
+            return
+
         # retrieve packages from current environment (e.g. snakemake)
         prior_env_packages = set(self.get_packages_in_current_env())
 

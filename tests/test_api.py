@@ -412,3 +412,15 @@ class TestDryrunExecutorValidation:
                     executor="local",
                     pseudo_executor="htcondor",
                 )
+
+
+def test_deploy_packages_without_packages_does_not_need_uv(tmp_path, monkeypatch):
+    from snakemake import runtime_dependencies
+
+    def fail(*args, **kwargs):
+        pytest.fail("uv must not be run when no package is requested")
+
+    monkeypatch.setattr(runtime_dependencies.sp, "run", fail)
+    monkeypatch.setattr(runtime_dependencies.shutil, "which", lambda name: None)
+
+    runtime_dependencies.RuntimeDependencyManager(tmp_path).deploy_packages()
