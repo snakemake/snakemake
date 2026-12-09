@@ -86,6 +86,7 @@ from snakemake.settings.types import SharedFSUsage
 from snakemake.logging import logger
 from snakemake.output_index import OutputIndex
 from snakemake.sourcecache import LocalSourceFile, SourceFile
+from snakemake.utils import format as format_string
 from snakemake.settings.enums import ChangeType
 
 PotentialDependency = namedtuple("PotentialDependency", ["file", "jobs", "known"])
@@ -3444,24 +3445,46 @@ class WrapperProcessor(DAGProcessorBase):
 class ScriptProcessor(DAGProcessorBase):
     script_type = "script"
 
+    def is_job_input(self, job: Job, script_entry) -> bool:
+        """Return True if the script or notebook is one of the input files of the job.
+
+        Such a file is delivered to the job like any other input: by another job
+        of the workflow, by a storage, or by the filesystem -- wherever the two
+        jobs run. It cannot be accessed here: when the DAG is postprocessed it may
+        not exist yet, may not have been retrieved yet, or may still have the
+        content of a previous run, which would then be cached and be what the job
+        executes. It is retrieved when the job is executed instead, once its
+        inputs are in place.
+
+        The script or notebook is recognized as an input when it is given by the
+        same string as that input, once its wildcards and params are formatted.
+        """
+        if not isinstance(script_entry, str):
+            return False
+        script_entry = format_string(
+            script_entry, wildcards=job.wildcards, params=job.params
+        )
+        return any(script_entry == str(f) for f in job.input)
+
     def process_job(self, job: Job) -> None:
         if getattr(job, f"is_{self.script_type}"):
             script_entry = getattr(job.rule, self.script_type)
             if isinstance(script_entry, Path):
                 script_entry = str(script_entry)
 
-            script_sourcefile, _, _, _, _ = script.get_source(
-                script_entry,
-                self.dag.workflow.sourcecache,
-                job.rule.basedir,
-                job.wildcards,
-                job.params,
-            )
-            if not self.dag.workflow.sourcecache.exists(script_sourcefile):
-                raise WorkflowError(
-                    f"{self.script_type.capitalize()} {job.rule.script} not accessible. "
-                    "Please check the path to the script."
+            if not self.is_job_input(job, script_entry):
+                script_sourcefile, _, _, _, _ = script.get_source(
+                    script_entry,
+                    self.dag.workflow.sourcecache,
+                    job.rule.basedir,
+                    job.wildcards,
+                    job.params,
                 )
+                if not self.dag.workflow.sourcecache.exists(script_sourcefile):
+                    raise WorkflowError(
+                        f"{self.script_type.capitalize()} {job.rule.script} not accessible. "
+                        "Please check the path to the script."
+                    )
 
 
 class NotebookProcessor(ScriptProcessor):

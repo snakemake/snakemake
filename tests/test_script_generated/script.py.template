@@ -1,0 +1,2 @@
+with open(snakemake.output.outfile, "w") as fd:
+    fd.write("result of the generated script")
