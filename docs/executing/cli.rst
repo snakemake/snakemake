@@ -519,6 +519,43 @@ Another application would be the uniform redefinition of resource requirements f
 However, it should be noted that templated profiles are harder to keep free of errors and the profile author has to make sure that they always work correctly for the user.
 
 
+.. _executing-detailed-reasoning:
+
+-------------------------------
+Understanding why jobs will run
+-------------------------------
+
+A dry run (``--dry-run``) lists every job that would run, each with its own reason.
+In a larger workflow, many of these jobs run only because a job upstream of them runs, and the change that started it all can be hard to find.
+The option ``--detailed-reasoning`` does a dry run and groups the planned jobs by where their reruns start:
+
+.. code-block:: console
+
+    $ snakemake --detailed-reasoning
+
+For example, after the reference genome was edited and the rule ``qc``, whose output no other job reads, was forced with ``--forcerun qc``, the output ends with:
+
+.. code-block:: text
+
+    detailed reasoning:
+      [1] updated input: ref/genome.fa
+          caused reruns:
+            align (3)
+            └── count (3)
+                └── merge
+                    └── report   (updated input: results/summary.tsv)
+      [2] forced: qc
+
+Each numbered entry is a starting point: a change Snakemake found itself (an updated input file, changed parameters, code, list of input files or software environment), or a rerun without a change (a forced job, a missing output, or a rule without output files, which always runs).
+Below ``caused reruns:``, each job runs because it needs the output of the job above it.
+Jobs of the same rule at the same place are counted together, as in ``align (3)``.
+In brackets, a job shows the files it needs from the job above it (between single jobs), and any reason of its own that would make it run anyway, such as a missing output.
+A job that is reached on more than one path is shown once; elsewhere it refers to that place with ``(see above)`` or ``(see [n])``.
+
+Only reasons that Snakemake itself determined are shown: Snakemake stops at the first reason it finds for a job, and does not check a job again once a job upstream of it has to run.
+Logger plugins receive the same reasoning as structured data, so they can show it in their own way.
+
+
 .. _getting_started-visualization:
 
 -------------
