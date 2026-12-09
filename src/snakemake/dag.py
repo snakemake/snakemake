@@ -86,6 +86,7 @@ from snakemake.settings.types import SharedFSUsage
 from snakemake.logging import logger
 from snakemake.output_index import OutputIndex
 from snakemake.sourcecache import LocalSourceFile, SourceFile
+from snakemake.utils import format as format_string
 from snakemake.settings.enums import ChangeType
 
 PotentialDependency = namedtuple("PotentialDependency", ["file", "jobs", "known"])
@@ -3441,8 +3442,8 @@ class WrapperProcessor(DAGProcessorBase):
 class ScriptProcessor(DAGProcessorBase):
     script_type = "script"
 
-    def is_job_input(self, job: Job, source_file: SourceFile) -> bool:
-        """Return True if the source file is one of the input files of the job.
+    def is_job_input(self, job: Job, script_entry) -> bool:
+        """Return True if the script or notebook is one of the input files of the job.
 
         Such a file is delivered to the job like any other input: by another job
         of the workflow, by a storage, or by the filesystem -- wherever the two
@@ -3452,24 +3453,15 @@ class ScriptProcessor(DAGProcessorBase):
         executes. It is retrieved when the job is executed instead, once its
         inputs are in place.
 
-        The source is matched against an input by its storage query, or by the
-        path of its local copy. The paths are compared with their symbolic links
-        resolved: the source is located from the directory of the Snakefile and
-        the inputs from the working directory, which may name the same directory
-        differently (e.g. /var and /private/var on macOS).
+        The script or notebook is recognized as an input when it is given by the
+        same string as that input, once its wildcards and params are formatted.
         """
-        source = source_file.get_path_or_uri(secret_free=True)
-        local_source = (
-            os.path.realpath(source)
-            if isinstance(source_file, LocalSourceFile)
-            else None
+        if not isinstance(script_entry, str):
+            return False
+        script_entry = format_string(
+            script_entry, wildcards=job.wildcards, params=job.params
         )
-        for f in job.input:
-            if getattr(f, "is_storage", False) and f.storage_object.query == source:
-                return True
-            if local_source is not None and os.path.realpath(str(f)) == local_source:
-                return True
-        return False
+        return any(script_entry == str(f) for f in job.input)
 
     def process_job(self, job: Job) -> None:
         if getattr(job, f"is_{self.script_type}"):
@@ -3477,26 +3469,19 @@ class ScriptProcessor(DAGProcessorBase):
             if isinstance(script_entry, Path):
                 script_entry = str(script_entry)
 
-            if self.is_job_input(
-                job,
-                script.get_source_file(
-                    script_entry, job.rule.basedir, job.wildcards, job.params
-                ),
-            ):
-                return
-
-            script_sourcefile, _, _, _, _ = script.get_source(
-                script_entry,
-                self.dag.workflow.sourcecache,
-                job.rule.basedir,
-                job.wildcards,
-                job.params,
-            )
-            if not self.dag.workflow.sourcecache.exists(script_sourcefile):
-                raise WorkflowError(
-                    f"{self.script_type.capitalize()} {job.rule.script} not accessible. "
-                    "Please check the path to the script."
+            if not self.is_job_input(job, script_entry):
+                script_sourcefile, _, _, _, _ = script.get_source(
+                    script_entry,
+                    self.dag.workflow.sourcecache,
+                    job.rule.basedir,
+                    job.wildcards,
+                    job.params,
                 )
+                if not self.dag.workflow.sourcecache.exists(script_sourcefile):
+                    raise WorkflowError(
+                        f"{self.script_type.capitalize()} {job.rule.script} not accessible. "
+                        "Please check the path to the script."
+                    )
 
 
 class NotebookProcessor(ScriptProcessor):
