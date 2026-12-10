@@ -1371,6 +1371,7 @@ class Workflow(WorkflowExecutorInterface):
                 greedy_scheduler_settings,
             )
 
+            reasoning_plan = None
             if not self.dryrun:
                 if len(self.dag):
                     if not self.local_exec:
@@ -1431,13 +1432,18 @@ class Workflow(WorkflowExecutorInterface):
                         stats_msg,
                         extra=dict(event=LogEvent.RUN_INFO, stats=stats_dict),
                     )
+                    # read the plan now: the dry-run scheduler marks every
+                    # reason as finished
+                    reasoning_plan = self._capture_reasoning_plan()
                 else:
                     logger.info(NOTHING_TO_BE_DONE_MSG)
                     self.log_missing_metadata_info()
                     self.log_outdated_metadata_info()
+                    self._log_detailed_reasoning([])
                     return
                 # in case of dryrun and quiet, just print above info and exit. this set is equiv to --quiet
                 if self.output_settings.quiet == {Quietness.RULES, Quietness.PROGRESS}:
+                    self._log_detailed_reasoning(reasoning_plan)
                     return
 
             if not self.dryrun and not self.execution_settings.no_hooks:
@@ -1477,6 +1483,7 @@ class Workflow(WorkflowExecutorInterface):
                         )
                         self.dag.print_reasons()
                         self.log_provenance_info()
+                        self._log_detailed_reasoning(reasoning_plan)
 
                     logger.info(
                         "This was a dry-run (flag -n). The order of jobs "
@@ -1535,6 +1542,40 @@ class Workflow(WorkflowExecutorInterface):
 
     def log_outdated_metadata_info(self):
         self.log_metadata_info("outdated_metadata", "outdated")
+
+    def _capture_reasoning_plan(self):
+        """Read the plan for --detailed-reasoning, before the scheduler runs."""
+        if not self.output_settings.detailed_reasoning:
+            return None
+        try:
+            from snakemake.provenance.capture import plan_snapshot
+
+            return plan_snapshot(self.dag)
+        except Exception as e:
+            logger.warning(f"Detailed reasoning: could not read the plan: {e}")
+            return None
+
+    def _log_detailed_reasoning(self, plan):
+        """Print the --detailed-reasoning trees. Never fails the dry run.
+
+        The message carries the same reasoning as data (``reasoning``), so a
+        logger plugin can show it its own way.
+        """
+        if not self.output_settings.detailed_reasoning or plan is None:
+            return
+        try:
+            from snakemake.provenance.plan import format_data, summarize, summary_data
+
+            data = summary_data(summarize(plan), plan)
+            extra = dict(reasoning=data)
+            # the event exists from snakemake-interface-logger-plugins with
+            # DETAILED_REASONING on; before that, the message goes out without one
+            event = getattr(LogEvent, "DETAILED_REASONING", None)
+            if event is not None:
+                extra["event"] = event
+            logger.info(format_data(data), extra=extra)
+        except Exception as e:
+            logger.warning(f"Detailed reasoning failed: {e}")
 
     def log_provenance_info(self):
         provenance_triggered_jobs = [

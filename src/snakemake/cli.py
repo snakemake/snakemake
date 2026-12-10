@@ -492,6 +492,16 @@ def get_argument_parser(
             "If you have a very large workflow, use `--dry-run --quiet` to just "
             "print a summary of the DAG of jobs.",
         )
+        group_exec.add_argument(
+            "--detailed-reasoning",
+            action="store_true",
+            help="Do a dry run and explain the plan: where each rerun starts (a "
+            "change, such as an updated input file or a changed parameter, or a "
+            "rerun without a change, such as a forced job or a missing output) "
+            "and which reruns it causes, as one tree per starting point. Implies "
+            "--dry-run. Only reasons Snakemake itself found are shown. Logger "
+            "plugins receive the same reasoning as data.",
+        )
 
     group_exec.add_argument(
         "--profile",
@@ -2103,6 +2113,7 @@ def create_output_settings(args, log_handler_settings) -> OutputSettings:
         log_handler_settings=log_handler_settings,
         stdout=args.dryrun,
         benchmark_extended=args.benchmark_extended,
+        detailed_reasoning=args.detailed_reasoning,
     )
 
     # Set logging behavior based on execution mode
@@ -2127,6 +2138,10 @@ def args_to_api(args, parser):
     # handle legacy executor names
     if args.executor is None:
         args.executor = "local"
+
+    if args.detailed_reasoning:
+        # the reasoning is read from the plan of a dry run
+        args.dryrun = True
 
     if args.report:
         args.reporter = "html"

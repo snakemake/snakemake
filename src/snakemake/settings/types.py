@@ -437,6 +437,9 @@ class OutputSettings(SettingsBase, OutputSettingsLoggerInterface):
     enable_file_logging
     keep_logger
         Deprecated, no longer functional. Will be removed in v10.0.
+    detailed_reasoning
+        In a dry run, explain the plan: where each rerun starts and which
+        reruns it causes.
     """
 
     dryrun: bool = False
@@ -453,6 +456,7 @@ class OutputSettings(SettingsBase, OutputSettingsLoggerInterface):
     skip_plugin_handlers: bool = False
     enable_file_logging: bool = True
     keep_logger: bool = False
+    detailed_reasoning: bool = False
 
 
 @dataclass
