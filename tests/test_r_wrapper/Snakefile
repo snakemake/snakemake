@@ -2,4 +2,4 @@ rule r_wrapper:
     output:
         "deleteme"
     wrapper:
-        "file://tests/test_r_wrapper"
+        "file://r_wrapper"

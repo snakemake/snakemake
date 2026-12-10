@@ -2008,6 +2008,11 @@ class Workflow(WorkflowExecutorInterface):
 
             env_specs = EnvSpecs()
 
+            if ruleinfo.wrapper:
+                ruleinfo.wrapper = snakemake.wrapper.resolve_local_wrapper(
+                    ruleinfo.wrapper, self.sourcecache, self.current_basedir
+                )
+
             if ruleinfo.wrapper and not ruleinfo.conda_env:
                 # Only take env from wrapper if the rule does not define its own conda
                 # env. We need to decide this here because EnvSpecs would prefer
@@ -2018,6 +2023,7 @@ class Workflow(WorkflowExecutorInterface):
                     ruleinfo.wrapper,
                     sourcecache=self.sourcecache,
                     prefix=self.workflow_settings.wrapper_prefix,
+                    basedir=self.current_basedir,
                 )
 
             def check_may_use_software_deployment(method):
