@@ -27,7 +27,11 @@ from snakemake.settings.enums import RerunTrigger, PersistenceBackend
 
 from snakemake.settings.types import Batch, MaxJobsPerTimespan
 from snakemake.shell import shell
-from snakemake.exceptions import AmbiguousRuleException, WorkflowError
+from snakemake.exceptions import (
+    AmbiguousRuleException,
+    IncompleteFilesException,
+    WorkflowError,
+)
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -2664,6 +2668,74 @@ def test_incomplete_params():
     )
 
 
+@skip_on_windows  # the workflows use shell commands
+@pytest.mark.parametrize(
+    "snakefile, partial_content",
+    [
+        # rule a writes a partial a.txt, then exits non-zero
+        ("Snakefile", "partial"),
+        # rule a exits 0, but its empty a.txt fails ensure(non_empty=True)
+        ("Snakefile_ensure", ""),
+    ],
+)
+def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
+    """Outputs kept by --keep-incomplete must stay marked as incomplete.
+
+    Rule a fails and leaves a partial a.txt behind, which --keep-incomplete
+    keeps. If the job's incomplete markers are removed anyway, the next run
+    treats a.txt as complete and silently builds b.txt from the partial file.
+    """
+    path = dpath("test_keep_incomplete")
+
+    # first run: rule a fails, its partial output is kept
+    tmpdir = run(
+        path,
+        snakefile=snakefile,
+        shellcmd=f"snakemake -c1 -s {snakefile} --keep-incomplete",
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "a.txt").read_text().strip() == partial_content
+
+    # second run: rule a would now succeed, but the kept a.txt is incomplete,
+    # so Snakemake must refuse to use it
+    (tmpdir / "ok").touch()
+    run(
+        path,
+        snakefile=snakefile,
+        tmpdir=tmpdir,
+        shouldfail=IncompleteFilesException,
+        cleanup=False,
+    )
+    assert not (tmpdir / "b.txt").exists()
+
+    # third run: --rerun-incomplete regenerates a.txt before b.txt uses it
+    run(path, snakefile=snakefile, tmpdir=tmpdir, force_incomplete=True)
+
+
+@skip_on_windows  # the workflow uses shell commands
+def test_keep_incomplete_restored_update_output_is_complete():
+    """An update() output restored after a failed job must not stay incomplete.
+
+    Rule a appends to the existing db.txt and then fails. Snakemake restores
+    the previous, valid db.txt from its backup. Even with --keep-incomplete,
+    the restored file is complete, so the next run must accept it.
+    """
+    path = dpath("test_keep_incomplete_update")
+
+    # first run: rule a fails, the previous db.txt is restored
+    tmpdir = run(
+        path,
+        shellcmd="snakemake -c1 --keep-incomplete --forceall",
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "db.txt").read_text().strip() == "old"
+
+    # second run: the restored db.txt is accepted as it is
+    run(path, tmpdir=tmpdir)
+
+
 @skip_on_windows
 def test_github_issue261():
     run(dpath("test_github_issue261"), targets=["test1/target1/config1.done"])
@@ -3343,7 +3415,16 @@ def test_default_flags():
 
 
 def test_update_flag_fail():
-    run(dpath("test_update_flag_fail"), shouldfail=True, check_results=True)
+    tmpdir = run(
+        dpath("test_update_flag_fail"),
+        shouldfail=True,
+        check_results=True,
+        cleanup=False,
+    )
+    # The restored test.txt must keep the modification time of the previous
+    # version, so that it is still older than the updated in.txt.
+    assert (tmpdir / "test.txt").stat().st_mtime < (tmpdir / "in.txt").stat().st_mtime
+    shutil.rmtree(tmpdir, ignore_errors=ON_WINDOWS)
 
 
 def test_update_flag_fail_cleanup():

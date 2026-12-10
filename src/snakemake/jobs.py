@@ -1188,8 +1188,13 @@ class Job(
                                     "(updating job failed)."
                                 )
                                 # The output was successfully restored from the backup.
-                                # Thus, we should not clean it up, it is not corrupted.
+                                # Thus, we should not clean it up, it is not corrupted,
+                                # and it is no longer incomplete. Its metadata record
+                                # still describes the restored version, so keep it.
                                 skip_cleanup_outputs.add(f)
+                                self.dag.workflow.persistence.cleanup_metadata(
+                                    f, remove_record=False
+                                )
                         else:
                             self.dag.workflow.persistence.cleanup_backup(Path(f))
                 if not error and handle_touch:
@@ -1248,21 +1253,28 @@ class Job(
                 )
 
         except Exception as e:
-            # cleanup metadata in case of any exception above
-            self.dag.workflow.persistence.cleanup(self)
+            # Delete the metadata records in case of any exception above, but
+            # do not remove the incomplete markers: the outputs may still
+            # exist and be partial.
+            self.dag.workflow.persistence.cleanup(self, remove_incomplete_marker=False)
             raise e
 
+        keep_incomplete = self.dag.workflow.execution_settings.keep_incomplete
+        if error and not keep_incomplete:
+            await self.cleanup(skip_cleanup_outputs)
+
         try:
-            await self.dag.workflow.persistence.finished(self)
+            # Outputs of a failed job that are kept (--keep-incomplete) are not
+            # finished: keep their incomplete markers, so that later runs do
+            # not treat them as complete.
+            if not (error and keep_incomplete):
+                await self.dag.workflow.persistence.finished(self)
         except IOError as e:
             raise WorkflowError(
                 "Error recording metadata for finished job "
                 "({}). Please ensure write permissions for the "
                 "directory {}".format(e, self.dag.workflow.persistence.path)
             )
-
-        if error and not self.dag.workflow.execution_settings.keep_incomplete:
-            await self.cleanup(skip_cleanup_outputs)
 
     @property
     def name(self):
