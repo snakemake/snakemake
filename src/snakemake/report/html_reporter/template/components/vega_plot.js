@@ -36,7 +36,7 @@ class VegaPlot extends React.Component {
             .then((spec) => {
                 this.spec = spec;
                 this.isVegaLite = /vega-lite/.test(spec.$schema || "");
-                const legends = this.compiledSpec(spec).legends;
+                const legends = this.compiledSpec().legends;
                 this.hasLegend = Array.isArray(legends) && legends.length > 0;
                 return this.renderPlot();
             })
@@ -67,36 +67,52 @@ class VegaPlot extends React.Component {
         });
     }
 
-    // plain Vega version of a spec (a copy)
-    compiledSpec(spec) {
-        return this.isVegaLite
-            ? vegaLite.compile(spec, { config: this.fontConfig() }).spec
-            : JSON.parse(JSON.stringify(spec));
+    // The spec with the font sizes of the font slider. At 100% this is the original
+    // spec; otherwise the font sizes in its config (or the Vega-Lite defaults, if it
+    // has none) are multiplied by the font scale. A copy is made, because the config
+    // of a spec takes priority over the options of vega-embed.
+    scaledSpec() {
+        if (this.fontScale === 100) {
+            return this.spec;
+        }
+        const factor = this.fontScale / 100;
+        const spec = JSON.parse(JSON.stringify(this.spec));
+        spec.config = spec.config || {};
+        const scale = (section, key, defaultSize) => {
+            const config = (spec.config[section] = spec.config[section] || {});
+            const size = typeof config[key] === "number" ? config[key] : defaultSize;
+            config[key] = size * factor;
+        };
+        scale("axis", "labelFontSize", 10);
+        scale("axis", "titleFontSize", 11);
+        scale("legend", "labelFontSize", 10);
+        scale("legend", "titleFontSize", 11);
+        scale("title", "fontSize", 13);
+        scale("title", "subtitleFontSize", 12);
+        scale("header", "labelFontSize", 10);
+        scale("header", "titleFontSize", 10);
+        scale("text", "fontSize", 11);
+        return spec;
     }
 
-    // font sizes of the plot (the Vega-Lite defaults, multiplied by the font scale)
-    fontConfig() {
-        const f = this.fontScale / 100;
-        return {
-            axis: { labelFontSize: 10 * f, titleFontSize: 11 * f },
-            legend: { labelFontSize: 10 * f, titleFontSize: 11 * f },
-            title: { fontSize: 13 * f, subtitleFontSize: 12 * f },
-            header: { labelFontSize: 10 * f, titleFontSize: 10 * f },
-            text: { fontSize: 11 * f }
-        };
+    // plain Vega version of the spec (a copy)
+    compiledSpec() {
+        const spec = this.scaledSpec();
+        return this.isVegaLite
+            ? vegaLite.compile(spec).spec
+            : JSON.parse(JSON.stringify(spec));
     }
 
     // spec and options for the current settings (legend shown or hidden, font size)
     embedArguments() {
         const options = {
             actions: { export: false, source: true, compiled: true, editor: true },
-            forceActionsMenu: true,
-            config: this.fontConfig()
+            forceActionsMenu: true
         };
         if (this.showLegend) {
-            return [this.spec, options];
+            return [this.scaledSpec(), options];
         }
-        const vgSpec = this.compiledSpec(this.spec);
+        const vgSpec = this.compiledSpec();
         delete vgSpec.legends;
         return [vgSpec, { ...options, mode: "vega" }];
     }
@@ -206,10 +222,16 @@ class VegaPlot extends React.Component {
         if (this.fit) {
             this.scale = this.fitScale;
         } else {
-            this.scale = Math.min(this.scale, this.fitScale);
+            this.scale = Math.min(this.scale, this.maxScale());
             await this.setScale(this.scale / 100);
         }
         this.updateSizeSlider();
+    }
+
+    // The largest scale: the one that fits the window. A plot that is larger than the
+    // window can still be set to its original size.
+    maxScale() {
+        return Math.max(this.fitScale, 100);
     }
 
     updateSizeSlider() {
@@ -217,7 +239,7 @@ class VegaPlot extends React.Component {
             return;
         }
         this.sizeSlider.min = Math.min(25, this.fitScale);
-        this.sizeSlider.max = this.fitScale;
+        this.sizeSlider.max = this.maxScale();
         this.sizeSlider.value = this.scale;
         this.sizeValue.textContent = Math.round(this.scale) + "%";
     }
@@ -225,11 +247,11 @@ class VegaPlot extends React.Component {
     // the view to save: with "fit to window", the original size
     exportView() {
         if (this.fit) {
-            const vgSpec = this.compiledSpec(this.spec);
+            const vgSpec = this.compiledSpec();
             if (!this.showLegend) {
                 delete vgSpec.legends;
             }
-            const view = new vega.View(vega.parse(vgSpec, this.fontConfig()), { renderer: "none" });
+            const view = new vega.View(vega.parse(vgSpec), { renderer: "none" });
             return view.runAsync().then(() => view);
         }
         return Promise.resolve(this.embedded.view);
@@ -318,7 +340,7 @@ class VegaPlot extends React.Component {
         slider.type = "range";
         // the maximum is the scale at which the plot fits the window
         slider.min = Math.min(25, this.fitScale);
-        slider.max = this.fitScale;
+        slider.max = this.maxScale();
         slider.step = "any";
         slider.value = this.scale;
         const value = document.createElement("span");
@@ -379,19 +401,21 @@ class VegaPlot extends React.Component {
         this.fitCheckbox = checkbox;
         return row;
     }
-    // back to the defaults: fit to window, normal fonts, legend shown
+    // back to the plot as the original spec defines it: original size, original
+    // fonts, legend shown
     restoreItem() {
         const item = document.createElement("a");
         item.textContent = "Restore defaults";
         item.addEventListener("click", () => {
-            this.fit = true;
+            this.fit = false;
+            this.scale = 100;
             this.fontScale = 100;
             this.showLegend = true;
             this.renderPlot().catch(this.showError);
         });
         return item;
     }
-    
+
     legendRow() {
         const [row] = this.checkboxRow("Legend", this.showLegend, (checked) => {
             this.showLegend = checked;
