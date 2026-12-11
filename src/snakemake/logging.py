@@ -566,6 +566,23 @@ class ColorizingTextHandler(logging.StreamHandler):
         return "".join(message)
 
 
+class _PendingLogfileBuffer(logging.Handler):
+    """Retains records emitted before the log file location is known.
+
+    The log file can only be set up once the Snakefile has been parsed, because a
+    ``workdir:`` directive changes the working directory while parsing. Records
+    emitted until then -- including those a Snakefile logs itself at parse time --
+    are held here and replayed into the log file as soon as it exists.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
 class LoggerManager:
     """Sets up and manages workflow logging system.
 
@@ -626,6 +643,13 @@ class LoggerManager:
                 if (settings.verbose or settings.debug_dag)
                 else logging.INFO
             )
+
+        # Until setup_logfile() knows where the log file goes, hold on to the
+        # records so that none of them are lost.
+        self._pending_logfile_buffer: Optional[_PendingLogfileBuffer] = None
+        if settings.enable_file_logging and not settings.dryrun:
+            self._pending_logfile_buffer = _PendingLogfileBuffer()
+            self.logger.addHandler(self._pending_logfile_buffer)
 
         self.initialized = True
 
@@ -755,6 +779,12 @@ class LoggerManager:
         return logfiles
 
     def setup_logfile(self, workdir: Optional[os.PathLike] = None) -> None:
+        if self.logfile_handlers:
+            # Already set up. This is called once per parse of the Snakefile, and
+            # the API allows parsing more than once per run (e.g. print_compilation()
+            # followed by a workflow execution), which must not open a second
+            # log file.
+            return
         if self.settings.enable_file_logging and not self.settings.dryrun:
             if workdir:
                 logdir = os.path.join(workdir, ".snakemake", "log")
@@ -772,12 +802,37 @@ class LoggerManager:
                 handler = self._default_filehandler(logfile)
                 self.logger.addHandler(handler)
                 self.logfile_handlers[handler] = logfile
+                self._replay_pending_records(handler)
 
             except OSError as e:
                 self.logger.error(f"Failed to setup log file: {e}")
 
+    def _replay_pending_records(self, handler: logging.Handler) -> None:
+        """Write records emitted before the log file existed into it.
+
+        Stops buffering afterwards, so that later records reach `handler`
+        directly.
+        """
+        buffer = self._pending_logfile_buffer
+        if buffer is None:
+            return
+        self._discard_pending_records()
+        for record in buffer.records:
+            if record.levelno >= handler.level:
+                handler.handle(record)
+
+    def _discard_pending_records(self) -> None:
+        """Detach the buffer, dropping any records it still holds."""
+        if self._pending_logfile_buffer is not None:
+            self.logger.removeHandler(self._pending_logfile_buffer)
+            self._pending_logfile_buffer = None
+
     def stop(self) -> None:
         """Shut down logging, removing and closing all log handlers."""
+
+        # If no log file was ever set up (e.g. the run failed before the
+        # Snakefile was parsed), the buffered records have nowhere to go.
+        self._discard_pending_records()
 
         # Stop the queue listener (if it exists) - this finishes processing the remaining records
         # and waits for the thread to exit.

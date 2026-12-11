@@ -424,3 +424,76 @@ def test_deploy_packages_without_packages_does_not_need_uv(tmp_path, monkeypatch
     monkeypatch.setattr(runtime_dependencies.shutil, "which", lambda name: None)
 
     runtime_dependencies.RuntimeDependencyManager(tmp_path).deploy_packages()
+
+
+def test_workdir_directive_logfile_placement(tmp_path):
+    """The ``workdir:`` directive must control where ``.snakemake/log`` is created.
+
+    Regression test for https://github.com/snakemake/snakemake/issues/4188: the
+    log file used to be set up before the Snakefile was parsed, so it was
+    created in the directory Snakemake was launched from, ignoring the
+    directive.
+    """
+    launchdir = tmp_path / "launchdir"
+    workdir = tmp_path / "workdir"
+    launchdir.mkdir()
+    workdir.mkdir()
+
+    snakefile = tmp_path / "Snakefile"
+    snakefile.write_text(
+        f"workdir: {str(workdir)!r}\n"
+        "\n"
+        "rule all:\n"
+        "    output: 'out.txt'\n"
+        "    shell: 'echo hi > {output}'\n"
+    )
+
+    # File logging is skipped on dry runs, so this has to be a real run.
+    subprocess.run(
+        [sys.executable, "-m", "snakemake", "-s", str(snakefile), "--cores", "1"],
+        cwd=launchdir,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    # The directive took effect for the outputs ...
+    assert (workdir / "out.txt").exists()
+    # ... and the log file follows it instead of staying in the launch directory.
+    assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+    assert not (launchdir / ".snakemake" / "log").exists()
+
+
+def test_directory_flag_logfile_placement(tmp_path):
+    """``--directory`` keeps controlling where ``.snakemake/log`` is created."""
+    launchdir = tmp_path / "launchdir"
+    workdir = tmp_path / "workdir"
+    launchdir.mkdir()
+    workdir.mkdir()
+
+    snakefile = tmp_path / "Snakefile"
+    snakefile.write_text(
+        "rule all:\n    output: 'out.txt'\n    shell: 'echo hi > {output}'\n"
+    )
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "snakemake",
+            "-s",
+            str(snakefile),
+            "--directory",
+            str(workdir),
+            "--cores",
+            "1",
+        ],
+        cwd=launchdir,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert (workdir / "out.txt").exists()
+    assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+    assert not (launchdir / ".snakemake" / "log").exists()

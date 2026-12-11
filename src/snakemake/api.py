@@ -175,7 +175,10 @@ class SnakemakeApi(ApiBase):
         self._check_default_storage_provider(storage_settings=storage_settings)
 
         snakefile = resolve_snakefile(snakefile)
-        self.logger_manager.setup_logfile(workdir=workdir)
+        # NOTE: the log file is deliberately not set up here. A `workdir:`
+        # directive in the Snakefile only takes effect while the Snakefile is
+        # parsed, which happens later, so it is set up in
+        # `WorkflowApi._include_snakefile()` instead.
         self._workflow_api = WorkflowApi(
             snakemake_api=self,
             snakefile=snakefile,
@@ -364,6 +367,21 @@ class WorkflowApi(ApiBase):
     _workflow_store: Optional[Workflow] = field(init=False, default=None)
     _workdir_handler: Optional[WorkdirHandler] = field(init=False)
 
+    def _include_snakefile(self, workflow, **kwargs) -> None:
+        """Parse the Snakefile and only then set up the log file.
+
+        A `workdir:` directive changes the working directory while the Snakefile
+        is parsed. Setting up the log file before that would create
+        `.snakemake/log` in the directory Snakemake was launched from, ignoring
+        the directive -- and fail outright when that directory is not writable.
+
+        Once parsing is done, the current working directory is the workflow's
+        working directory, whether it was set by `--directory` or by the
+        directive, so no explicit workdir has to be passed on.
+        """
+        workflow.include(self.snakefile, **kwargs)
+        self.snakemake_api.logger_manager.setup_logfile()
+
     def dag(
         self,
         dag_settings: Optional[DAGSettings] = None,
@@ -397,8 +415,8 @@ class WorkflowApi(ApiBase):
         """
         workflow = self._get_workflow(check_envvars=False)
         self._workflow_store = workflow
-        workflow.include(
-            self.snakefile, overwrite_default_target=True, print_compilation=False
+        self._include_snakefile(
+            workflow, overwrite_default_target=True, print_compilation=False
         )
         workflow.check()
         return workflow.lint(json=json)
@@ -422,15 +440,15 @@ class WorkflowApi(ApiBase):
     def print_compilation(self):
         """Print the pure python compilation of the workflow."""
         workflow = self._get_workflow()
-        workflow.include(self.snakefile, print_compilation=True)
+        self._include_snakefile(workflow, print_compilation=True)
 
     @property
     def _workflow(self):
         if self._workflow_store is None:
             workflow = self._get_workflow()
             self._workflow_store = workflow
-            workflow.include(
-                self.snakefile, overwrite_default_target=True, print_compilation=False
+            self._include_snakefile(
+                workflow, overwrite_default_target=True, print_compilation=False
             )
             workflow.check()
         return self._workflow_store
