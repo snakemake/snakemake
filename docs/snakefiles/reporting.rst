@@ -258,7 +258,16 @@ Vega and Vega-Lite plots
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 Results whose file name ends with ``.vl.json`` (`Vega-Lite <https://vega.github.io/vega-lite/>`_) or ``.vg.json`` (`Vega <https://vega.github.io/vega/>`_) are rendered as interactive plots in the report, using `vega-embed <https://github.com/vega/vega-embed>`_.
-The size of a plot can be changed with the slider in the "..." menu of the plot.
+
+Each plot has a menu (the "..." at the top right) with the following entries:
+
+* **Save as SVG** and **Save as PNG** save the plot in its original size, also if it is currently scaled to fit the window.
+* **Size** scales the plot area (axes, labels and legends keep their size). The maximum is the size at which the plot fits the window. Moving the slider switches off *Fit to window*.
+* **Font** scales the font sizes of the plot.
+* **Fit to window** (on by default) scales the plot up to use as much of the available space as possible while keeping its aspect ratio. It is updated when the browser window is resized.
+* **Legend** shows or hides the legend (only shown for plots that have a legend).
+* **Restore defaults** renders the plot as defined by its Vega or Vega-Lite specification: original size, original fonts, legend shown.
+
 The plot specifications are compressed with `lz-string <https://github.com/pieroxy/lz-string>`_ and stored inside the report, in the HTML as well as in the ZIP variant.
 This requires the Python package ``lzstring``, which is installed together with the ``reports`` extra (``pip install snakemake[reports]``).
 
