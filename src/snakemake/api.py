@@ -379,8 +379,14 @@ class WorkflowApi(ApiBase):
         working directory, whether it was set by `--directory` or by the
         directive, so no explicit workdir has to be passed on.
         """
-        workflow.include(self.snakefile, **kwargs)
-        self.snakemake_api.logger_manager.setup_logfile()
+        try:
+            workflow.include(self.snakefile, **kwargs)
+        finally:
+            # Also set up the log file when parsing failed, so that the
+            # diagnostics buffered until now are still written somewhere. The
+            # directory is then whatever the parse reached -- possibly the
+            # launch directory, if the directive had not run yet.
+            self.snakemake_api.logger_manager.setup_logfile()
 
     def dag(
         self,

@@ -646,6 +646,7 @@ class LoggerManager:
 
         # Until setup_logfile() knows where the log file goes, hold on to the
         # records so that none of them are lost.
+        self._default_logfile_handler: Optional[logging.Handler] = None
         self._pending_logfile_buffer: Optional[_PendingLogfileBuffer] = None
         if settings.enable_file_logging and not settings.dryrun:
             self._pending_logfile_buffer = _PendingLogfileBuffer()
@@ -779,11 +780,13 @@ class LoggerManager:
         return logfiles
 
     def setup_logfile(self, workdir: Optional[os.PathLike] = None) -> None:
-        if self.logfile_handlers:
+        if self._default_logfile_handler is not None:
             # Already set up. This is called once per parse of the Snakefile, and
             # the API allows parsing more than once per run (e.g. print_compilation()
             # followed by a workflow execution), which must not open a second
-            # log file.
+            # log file. `logfile_handlers` cannot be used for this check: a log
+            # handler plugin that writes to a file populates it before the
+            # default log file is ever set up.
             return
         if self.settings.enable_file_logging and not self.settings.dryrun:
             if workdir:
@@ -802,6 +805,7 @@ class LoggerManager:
                 handler = self._default_filehandler(logfile)
                 self.logger.addHandler(handler)
                 self.logfile_handlers[handler] = logfile
+                self._default_logfile_handler = handler
                 self._replay_pending_records(handler)
 
             except OSError as e:
