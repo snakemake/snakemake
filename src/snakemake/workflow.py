@@ -1697,23 +1697,38 @@ class Workflow(WorkflowExecutorInterface):
             self.default_target = default_target
         self.included_stack.pop()
 
+    def _hook_with_logfile(self, func):
+        """Bind a workflow hook, resolving the log file when the hook is called.
+
+        The default log file is only set up once the Snakefile has been parsed,
+        because a ``workdir:`` directive may change the working directory while
+        parsing. Resolving ``get_logfile()`` here, at registration time, would
+        therefore capture an empty list.
+        """
+
+        def hook(*args, **kwargs):
+            kwargs.setdefault("log", self.logger_manager.get_logfile())
+            return func(*args, **kwargs)
+
+        return hook
+
     def onstart(self, func):
         """Register onstart function."""
         if self.modifier.is_main_snakefile():
             self._onstart = func
-        self.globals["onstart"] = partial(func, log=self.logger_manager.get_logfile())
+        self.globals["onstart"] = self._hook_with_logfile(func)
 
     def onsuccess(self, func):
         """Register onsuccess function."""
         if self.modifier.is_main_snakefile():
             self._onsuccess = func
-        self.globals["onsuccess"] = partial(func, log=self.logger_manager.get_logfile())
+        self.globals["onsuccess"] = self._hook_with_logfile(func)
 
     def onerror(self, func):
         """Register onerror function."""
         if self.modifier.is_main_snakefile():
             self._onerror = func
-        self.globals["onerror"] = partial(func, log=self.logger_manager.get_logfile())
+        self.globals["onerror"] = self._hook_with_logfile(func)
 
     def global_wildcard_constraints(self, **content):
         """Register global wildcard constraints."""

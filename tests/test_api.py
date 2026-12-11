@@ -424,3 +424,123 @@ def test_deploy_packages_without_packages_does_not_need_uv(tmp_path, monkeypatch
     monkeypatch.setattr(runtime_dependencies.shutil, "which", lambda name: None)
 
     runtime_dependencies.RuntimeDependencyManager(tmp_path).deploy_packages()
+
+
+def test_workdir_directive_logfile_placement(tmp_path):
+    """The ``workdir:`` directive must control where ``.snakemake/log`` is created.
+
+    Regression test for https://github.com/snakemake/snakemake/issues/4188: the
+    log file used to be set up before the Snakefile was parsed, so it was
+    created in the directory Snakemake was launched from, ignoring the
+    directive.
+    """
+    launchdir = tmp_path / "launchdir"
+    workdir = tmp_path / "workdir"
+    launchdir.mkdir()
+    workdir.mkdir()
+
+    snakefile = tmp_path / "Snakefile"
+    snakefile.write_text(
+        f"workdir: {str(workdir)!r}\n"
+        "\n"
+        "rule all:\n"
+        "    output: 'out.txt'\n"
+        "    shell: 'echo hi > {output}'\n"
+    )
+
+    # File logging is skipped on dry runs, so this has to be a real run.
+    subprocess.run(
+        [sys.executable, "-m", "snakemake", "-s", str(snakefile), "--cores", "1"],
+        cwd=launchdir,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    # The directive took effect for the outputs ...
+    assert (workdir / "out.txt").exists()
+    # ... and the log file follows it instead of staying in the launch directory.
+    assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+    assert not (launchdir / ".snakemake" / "log").exists()
+
+
+def test_directory_flag_logfile_placement(tmp_path):
+    """``--directory`` keeps controlling where ``.snakemake/log`` is created."""
+    launchdir = tmp_path / "launchdir"
+    workdir = tmp_path / "workdir"
+    launchdir.mkdir()
+    workdir.mkdir()
+
+    snakefile = tmp_path / "Snakefile"
+    snakefile.write_text(
+        "rule all:\n    output: 'out.txt'\n    shell: 'echo hi > {output}'\n"
+    )
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "snakemake",
+            "-s",
+            str(snakefile),
+            "--directory",
+            str(workdir),
+            "--cores",
+            "1",
+        ],
+        cwd=launchdir,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert (workdir / "out.txt").exists()
+    assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+    assert not (launchdir / ".snakemake" / "log").exists()
+
+
+def test_module_hook_receives_logfile(tmp_path):
+    """A module's hook must receive the log file, not an empty list.
+
+    The hooks bind ``log`` when they are registered, which happens while the
+    Snakefile is parsed -- before the log file is set up. Resolving it eagerly
+    there would hand the hook an empty list and make ``log[0]`` raise.
+    """
+    module_dir = tmp_path / "mod"
+    module_dir.mkdir()
+    (module_dir / "Snakefile").write_text(
+        "rule a:\n"
+        "    output: 'out.txt'\n"
+        "    shell: 'echo hi > {output}'\n"
+        "\n"
+        "onsuccess:\n"
+        "    with open('hook_log.txt', 'w') as f:\n"
+        "        f.write(log[0])\n"
+    )
+
+    snakefile = tmp_path / "Snakefile"
+    snakefile.write_text(
+        "module mod:\n"
+        "    snakefile: 'mod/Snakefile'\n"
+        "\n"
+        "use rule * from mod as mod_*\n"
+        "\n"
+        "rule all:\n"
+        "    input: 'out.txt'\n"
+        "\n"
+        "onsuccess:\n"
+        "    mod.onsuccess()\n"
+    )
+
+    subprocess.run(
+        [sys.executable, "-m", "snakemake", "-s", str(snakefile), "--cores", "1"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    # log[0] did not raise, and the path it wrote is a real log file.
+    hook_log = tmp_path / "hook_log.txt"
+    assert hook_log.exists(), "the module onsuccess hook did not run"
+    assert hook_log.read_text().strip().endswith(".snakemake.log")
