@@ -1,0 +1,7 @@
+rule a:
+    input:
+        config.get("source", "default.txt"),
+    output:
+        "out.txt",
+    shell:
+        "cp {input} {output}"

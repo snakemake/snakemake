@@ -977,6 +977,7 @@ class Workflow(WorkflowExecutorInterface):
             snakefile=self.main_snakefile,
             configfiles=self.configfiles,
             rundir=self.rundir,
+            config_args=self.config_settings.config_args,
         )
 
     def cleanup_metadata(self, paths: List[Path]):

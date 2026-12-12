@@ -52,6 +52,12 @@ def test_{{ ruletest.name }}(conda_prefix):
                 "{{ configfile }}",
                 {% endfor %}
                 {% endif %}
+                {% if config_args %}
+                "--config",
+                {% for config_arg in config_args %}
+                {{ config_arg|tojson }},
+                {% endfor %}
+                {% endif %}
                 {% if deploy %}
                 "--software-deployment-method",
                 {% for sdm in deploy %}
