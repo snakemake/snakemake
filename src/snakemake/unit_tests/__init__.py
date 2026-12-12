@@ -83,8 +83,13 @@ def generate(
         trim_blocks=True,
         lstrip_blocks=True,
     )
-    # a JSON string without ASCII escaping is a valid Python string literal
-    env.filters["pystr"] = lambda value: json.dumps(str(value), ensure_ascii=False)
+    # a JSON string without ASCII escaping is a valid Python string literal,
+    # surrogates (undecodable bytes in arguments) are written as \udcXX escapes
+    env.filters["pystr"] = lambda value: (
+        json.dumps(str(value), ensure_ascii=False)
+        .encode("utf-8", "backslashreplace")
+        .decode("utf-8")
+    )
 
     path.mkdir(parents=True, exist_ok=True)
 
