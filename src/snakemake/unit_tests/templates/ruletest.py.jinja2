@@ -37,7 +37,7 @@ def test_{{ ruletest.name }}(conda_prefix):
                 {% endfor %}
                 {% if snakefile %}
                 "--snakefile",
-                "{{ snakefile }}",
+                {{ snakefile|pystr }},
                 {% endif %}
                 "-f",
                 "--notemp",
@@ -49,13 +49,13 @@ def test_{{ ruletest.name }}(conda_prefix):
                 {% if configfiles %}
                 "--configfile",
                 {% for configfile in configfiles %}
-                "{{ configfile }}",
+                {{ configfile|pystr }},
                 {% endfor %}
                 {% endif %}
                 {% if config_args %}
                 "--config",
                 {% for config_arg in config_args %}
-                {{ config_arg|tojson }},
+                {{ config_arg|pystr }},
                 {% endfor %}
                 {% endif %}
                 {% if deploy %}

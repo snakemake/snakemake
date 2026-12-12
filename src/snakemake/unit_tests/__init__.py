@@ -1,4 +1,5 @@
 from itertools import groupby
+import json
 from pathlib import Path
 import shutil
 from snakemake.common.misc import async_run
@@ -82,6 +83,8 @@ def generate(
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    # a JSON string without ASCII escaping is a valid Python string literal
+    env.filters["pystr"] = lambda value: json.dumps(str(value), ensure_ascii=False)
 
     path.mkdir(parents=True, exist_ok=True)
 
@@ -125,7 +128,7 @@ def generate(
                 copy_files(job.input, path / rulename / "data")
                 copy_files(job.output, path / rulename / "expected")
 
-                with open(testpath, "w") as test:
+                with open(testpath, "w", encoding="utf-8") as test:
                     print(
                         env.get_template("ruletest.py.jinja2").render(
                             version=__version__,
