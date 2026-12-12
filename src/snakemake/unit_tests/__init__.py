@@ -1,4 +1,5 @@
 from itertools import groupby
+import json
 from pathlib import Path
 import shutil
 from snakemake.common.misc import async_run
@@ -32,10 +33,24 @@ class RuleTest:
 
 
 def generate(
-    dag, path: Path, deploy=None, snakefile=None, configfiles=None, rundir=None
+    dag,
+    path: Path,
+    deploy=None,
+    snakefile=None,
+    configfiles=None,
+    rundir=None,
+    config_args=None,
 ):
     """Generate unit tests from given dag at a given path."""
     logger.info("Generating unit tests for each rule...")
+
+    def relative_to_rundir(f):
+        # paths outside of rundir are kept absolute
+        f = Path(f).absolute()
+        try:
+            return f.relative_to(rundir).as_posix()
+        except ValueError:
+            return f.as_posix()
 
     def copy_files(files, path):
         for f in set(files):
@@ -67,6 +82,13 @@ def generate(
         loader=PackageLoader("snakemake", "unit_tests/templates"),
         trim_blocks=True,
         lstrip_blocks=True,
+    )
+    # a JSON string without ASCII escaping is a valid Python string literal,
+    # surrogates (undecodable bytes in arguments) are written as \udcXX escapes
+    env.filters["pystr"] = lambda value: (
+        json.dumps(str(value), ensure_ascii=False)
+        .encode("utf-8", "backslashreplace")
+        .decode("utf-8")
     )
 
     path.mkdir(parents=True, exist_ok=True)
@@ -101,7 +123,9 @@ def generate(
 
         written = False
         for job in jobs:
-            if all(async_run(f.exists()) for f in job.input):
+            if all(async_run(f.exists()) for f in job.input) and all(
+                async_run(f.exists()) for f in job.output
+            ):
                 logger.info(f"Generating unit test for rule {rulename}: {testpath}.")
                 (path / rulename).mkdir(parents=True, exist_ok=True)
 
@@ -109,17 +133,17 @@ def generate(
                 copy_files(job.input, path / rulename / "data")
                 copy_files(job.output, path / rulename / "expected")
 
-                with open(testpath, "w") as test:
+                with open(testpath, "w", encoding="utf-8") as test:
                     print(
                         env.get_template("ruletest.py.jinja2").render(
                             version=__version__,
                             ruletest=RuleTest(job, path.absolute().relative_to(rundir)),
                             deploy=deploy,
-                            snakefile=Path(snakefile).absolute().relative_to(rundir),
+                            snakefile=relative_to_rundir(snakefile),
                             configfiles=[
-                                Path(config).absolute().relative_to(rundir)
-                                for config in configfiles
+                                relative_to_rundir(config) for config in configfiles
                             ],
+                            config_args=config_args,
                         ),
                         file=test,
                     )
@@ -129,7 +153,7 @@ def generate(
 
         if not written:
             logger.warning(
-                "No job with all input files present for rule {}. "
+                f"No job with all input and output files present for rule {rulename}. "
                 "Consider re-executing the workflow with --notemp in order "
-                "have all input files present before generating unit tests."
+                "have all input and output files present before generating unit tests."
             )

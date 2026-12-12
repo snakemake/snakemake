@@ -1,0 +1,23 @@
+rule all:
+    input:
+        "a.txt",
+        "b.txt",
+
+
+# a.txt is not present, so no unit test can be generated for rule a
+rule a:
+    input:
+        "in.txt",
+    output:
+        "a.txt",
+    shell:
+        "cp {input} {output}"
+
+
+rule b:
+    input:
+        "in.txt",
+    output:
+        "b.txt",
+    shell:
+        "cp {input} {output}"
