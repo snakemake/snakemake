@@ -343,14 +343,32 @@ class Workflow(WorkflowExecutorInterface):
         if self._workdir_handler is not None:
             self._workdir_handler.change_back()
         self._snakemake_tmp_dir.cleanup()
+        has_running_loop = False
         with self._async_lock:
-            for runner in self._async_runners.values():
+            for threadid, runner in list(self._async_runners.items()):
+                loop = runner._loop
+                if loop is not None and loop.is_running():
+                    logger.debug(
+                        f"Skipping closing running async event loop for thread {threadid} during teardown."
+                    )
+                    has_running_loop = True
+                    continue
                 # Remove executor from runner manually to prevent `runner.close`
                 # shutting it down before the other runners finish using it
-                if runner._loop is not None:
-                    runner._loop._default_executor = None
-                runner.close()
-        self._async_executor.shutdown()
+                if loop is not None:
+                    loop._default_executor = None
+                try:
+                    runner.close()
+                except RuntimeError as e:
+                    if loop is not None and loop._default_executor is None:
+                        loop._default_executor = self._async_executor
+                    logger.debug(
+                        f"Could not close async event loop for thread {threadid} during teardown: {e}"
+                    )
+                    has_running_loop = True
+                    continue
+                self._async_runners.pop(threadid, None)
+        self._async_executor.shutdown(wait=not has_running_loop)
 
     @property
     def is_main_process(self):

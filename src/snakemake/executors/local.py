@@ -226,9 +226,6 @@ class Executor(RealExecutor):
             raise SpawnedJobError()
 
     def cached_or_run(self, job: SingleJobExecutorInterface, run_func, *args):
-        self.workflow.async_run(self.acached_or_run(job, run_func, *args))
-
-    async def acached_or_run(self, job: SingleJobExecutorInterface, run_func, *args):
         """
         Either retrieve result from cache, or run job with given function.
         """
@@ -237,15 +234,15 @@ class Executor(RealExecutor):
             and job.rule.cache
             and job.rule.cache.output
         )
-        try:
-            if cache:
-                await job.rule.cache.fetch(job)
+        if cache:
+            try:
+                self.workflow.async_run(job.rule.cache.fetch(job))
                 return
-        except CacheMissException:
-            pass
+            except CacheMissException:
+                pass
         run_func(*args)
         if cache:
-            await job.rule.cache.store(job)
+            self.workflow.async_run(job.rule.cache.store(job))
 
     def shutdown(self):
         self.pool.shutdown()
