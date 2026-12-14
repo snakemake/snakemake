@@ -109,12 +109,13 @@ def lookup(
     is_nrows: Optional[int] = None,
     within=None,
     default=NODEFAULT,
+    scalar: bool = False,
     **namespace,
 ):
     """Lookup values in a pandas dataframe, series, or python mapping (e.g. dict).
 
     Required argument ``within`` should be a pandas dataframe or series (in which
-    case use ``query``, and optionally ``cols`` and ``is_nrows``), or a Python
+    case use ``query``, and optionally ``cols``, ``is_nrows`` and ``scalar``), or a Python
     mapping like a dict (in which case use the ``dpath`` argument is used).
 
     In case of a pandas dataframe (see https://pandas.pydata.org),
@@ -136,7 +137,8 @@ def lookup(
     a single column, e.g.
     ``lookup(query="sample == '{sample}'", within=samples, cols="somecolumn")``.
     In the latter case, the scalar value is returned when the query matches a
-    single row, or a list of values when it matches multiple rows.
+    single row and scalar=True.
+    In case of scalar=False, the result is returned as a list, even if it matches a single row.
     Finally, if the integer argument ``is_nrows`` is used, this returns true
     if there are that many rows in the query results, false otherwise.
 
@@ -204,9 +206,12 @@ def lookup(
                 if not isinstance(cols, list):
                     # single column select, just return a list of values
                     res = res.to_list()
-                    if len(res) == 1:
-                        # just return the value if it is only one
-                        return res[0]
+                    if scalar:
+                        if len(res) == 1:
+                            # just return the value if it is only one
+                            return res[0]
+                        else:
+                            raise LookupError(query=query, msg="Expected a single value but got multiple.")
                     return res
             res = list(res.itertuples(index=cols is None))
             if len(res) == 1:
