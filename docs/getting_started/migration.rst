@@ -11,6 +11,14 @@ Sometimes, new features are added that do not require, but make it strongly advi
 
 Below are migration hints for particular Snakemake versions.
 
+Migrating to Snakemake 10
+-------------------------
+
+Workflow definitions
+^^^^^^^^^^^^^^^^^^^^
+
+* The ``lookup()`` function in combination with pandas dataframes now returns a single scalar when the query matches exactly one element and the ``cols`` argument is set to a single column name. This is a breaking change (apologies), but we considered the previous behavior rather a bug.
+
 Migrating to Snakemake 9
 ------------------------
 
