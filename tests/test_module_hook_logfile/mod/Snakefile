@@ -1,0 +1,10 @@
+rule a:
+    output:
+        "out.txt",
+    shell:
+        "echo hi > {output}"
+
+
+onsuccess:
+    with open("hook_log.txt", "w") as f:
+        f.write(log[0])
