@@ -186,24 +186,53 @@ class Executor(RealExecutor):
         # we only have to consider pipe or service groups because in local running mode,
         # these are the only groups that will occur
 
-        service_futures = [self.run_single_job(j) for j in job if j.is_service]
-        normal_futures = [self.run_single_job(j) for j in job if not j.is_service]
+        service_futures = []
+        normal_futures = []
 
-        while normal_futures:
-            for f in list(normal_futures):
-                if f.done():
-                    logger.debug("Job inside group is finished.")
-                    ex = f.exception()
-                    if ex is not None:
-                        logger.debug(f"Job inside group failed with exception {ex}.")
-                        # kill all shell commands of the other group jobs
-                        # there can be only shell commands because the
-                        # run directive is not allowed for pipe jobs
-                        for j in job:
-                            shell.kill(j.jobid)
-                        raise ex
-                    normal_futures.remove(f)
-            time.sleep(1)
+        def _cleanup_group(terminate_services: bool) -> None:
+            for f in chain(normal_futures, service_futures):
+                f.cancel()
+            for j in job:
+                if terminate_services and j.is_service:
+                    shell.terminate(j.jobid)
+                else:
+                    shell.kill(j.jobid)
+
+        try:
+            if getattr(self, "_cancelled", False):
+                raise concurrent.futures.CancelledError()
+            service_futures = [self.run_single_job(j) for j in job if j.is_service]
+            if getattr(self, "_cancelled", False):
+                raise concurrent.futures.CancelledError()
+            normal_futures = [self.run_single_job(j) for j in job if not j.is_service]
+
+            while normal_futures:
+                for f in list(normal_futures):
+                    if f.done():
+                        logger.debug("Job inside group is finished.")
+                        ex = f.exception()
+                        if ex is not None:
+                            logger.debug(
+                                f"Job inside group failed with exception {ex}."
+                            )
+                            raise ex
+                        normal_futures.remove(f)
+                time.sleep(1)
+        except concurrent.futures.CancelledError:
+            _cleanup_group(terminate_services=True)
+            raise
+        except RuntimeError:
+            if getattr(self, "_cancelled", False):
+                _cleanup_group(terminate_services=True)
+                raise concurrent.futures.CancelledError()
+            _cleanup_group(terminate_services=False)
+            raise
+        except Exception:
+            # kill all shell commands of the other group jobs
+            # there can be only shell commands because the
+            # run directive is not allowed for pipe jobs
+            _cleanup_group(terminate_services=False)
+            raise
 
         if service_futures:
             # terminate all service jobs since all consumers are done
@@ -231,7 +260,7 @@ class Executor(RealExecutor):
         Either retrieve result from cache, or run job with given function.
         """
         if getattr(self, "_cancelled", False):
-            return
+            raise concurrent.futures.CancelledError()
         cache = (
             self.workflow.workflow_settings.cache is not None
             and job.rule.cache
@@ -244,7 +273,7 @@ class Executor(RealExecutor):
             except CacheMissException:
                 pass
         if getattr(self, "_cancelled", False):
-            return
+            raise concurrent.futures.CancelledError()
         run_func(*args)
         if cache and not getattr(self, "_cancelled", False):
             self.workflow.async_run(job.rule.cache.store(job))
