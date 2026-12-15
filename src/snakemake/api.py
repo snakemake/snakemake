@@ -161,14 +161,7 @@ class SnakemakeApi(ApiBase):
 
         if not self.from_cli:
             # this is only needed if the API is called directly, without going through the CLI
-            runtime_dep_manager = RuntimeDependencyManager(
-                deployment_settings.deployment_prefix
-            )
-            runtime_dep_manager.add_global_packages(*deployment_settings.with_pkgs)
-            runtime_dep_manager.add_workflow_packages(
-                *deployment_settings.workflow_with_pkgs
-            )
-            runtime_dep_manager.deploy_packages()
+            self._deploy_runtime_dependencies(deployment_settings, update=False)
 
         self._check_is_in_context()
 
@@ -194,6 +187,18 @@ class SnakemakeApi(ApiBase):
 
         return self._workflow_api
 
+    def _deploy_runtime_dependencies(
+        self, deployment_settings: DeploymentSettings, update: bool
+    ):
+        runtime_dep_manager = RuntimeDependencyManager(
+            deployment_settings.deployment_prefix
+        )
+        runtime_dep_manager.add_global_packages(*deployment_settings.with_pkgs)
+        runtime_dep_manager.add_workflow_packages(
+            *deployment_settings.workflow_with_pkgs
+        )
+        runtime_dep_manager.deploy_packages(update)
+
     def _cleanup(self):
         """Cleanup the workflow."""
         if self.output_settings.keep_logger:
@@ -213,6 +218,10 @@ class SnakemakeApi(ApiBase):
             if self._workflow_api._workflow_store is not None:
                 self._workflow_api._workflow_store.tear_down()
 
+    def update_with_pkgs(self, deployment_settings: DeploymentSettings):
+        """Update the with_pkgs and workflow_with_pkgs dependencies to the latest compatible versions."""
+        self._deploy_runtime_dependencies(deployment_settings, update=True)
+
     def deploy_sources(
         self,
         query: str,
@@ -220,6 +229,7 @@ class SnakemakeApi(ApiBase):
         storage_settings: StorageSettings,
         storage_provider_settings: Dict[str, TaggedSettings],
     ):
+        """Deploy workflow sources from the default storage provider."""
         if (
             storage_settings.default_storage_provider is None
             or storage_settings.default_storage_prefix is None
