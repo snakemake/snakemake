@@ -707,3 +707,15 @@ def is_file_not_found_error(exc, considered_files):
         return True
     else:
         return False
+
+
+class ExpandSoftwareEnvRequiresWildcardsError(Exception):
+    pass
+
+
+class HelpRequested(Exception):
+    pass
+
+
+class CliParserError(Exception):
+    pass

@@ -124,14 +124,14 @@ class DefaultFormatter(logging.Formatter):
 
     def __init__(
         self,
-        quiet: Optional[Collection["Quietness"]],
+        quiet: Optional[Collection["Quietness"]] = None,
         show_failed_logs: bool = False,
     ):
         self.quiet = set() if quiet is None else quiet
         self.show_failed_logs = show_failed_logs
         self.last_msg_was_job_info = False
 
-    def format(self, record: logging.LogRecord) -> str:
+    def format(self, record: LogRecord) -> str:
         """
         Override format method to format Snakemake-specific log messages.
         """
@@ -152,18 +152,37 @@ class DefaultFormatter(logging.Formatter):
             LogEvent.RUN_INFO: self.format_run_info,
             LogEvent.DEBUG_DAG: self.format_dag_debug,
             LogEvent.PROGRESS: self.format_progress,
+            LogEvent.WORKFLOW_STARTED: self.format_workflow_started,
         }
 
         formatter = formatters.get(event, default_formatter)
         return formatter(record_dict)
 
+    def format_workflow_started(self, msg: dict[str, Any]):
+        """Format the workflow_started log messages."""
+
+        return """
+SNAKEMAKE
+=========
+  Date: {datetime}
+  Workflow ID: {workflow_id}
+  Platform: {platform}
+  Host: {host}
+  User: {user}
+  Snakemake version: {snakemake_version}
+  Python version: {python_version}
+  Command: {cmd}
+  Snakefile: {snakefile_main}
+  Base directory: {basedir}
+  Run directory: {rundir}
+  Working directory: {cwd}
+  Config file(s): {configfiles}
+  Config MD5: {config_md5}
+""".format(**msg)
+
     def format_run_info(self, msg: dict[str, Any]):
         """Format the run_info log messages."""
         return msg["msg"]  # Log the message directly
-
-    def format_host(self, msg: dict[str, Any]):
-        """Format for host log."""
-        return f"host: {platform.node()}"
 
     def format_job_info(self, msg: dict[str, Any]):
         """Format for job_info log."""
@@ -287,8 +306,8 @@ class DefaultFormatter(logging.Formatter):
             output.append(
                 f"    log: {', '.join(msg['log'])} (check log file(s) for error details)"
             )
-        if msg["conda_env"]:
-            output.append(f"    conda-env: {msg['conda_env']}")
+        if msg["software_env"]:
+            output.append(f"    software-env: {msg['software_env']}")
         if msg["shellcmd"]:
             output.append(
                 f"    shell:\n        {msg['shellcmd']}\n        (command exited with non-zero exit code)"
@@ -315,7 +334,7 @@ class DefaultFormatter(logging.Formatter):
 
         output.append("    jobs:")
         for info in msg["job_error_info"]:
-            output.append(f"        rule {info['name']}:")
+            output.append(f"        rule {info['rule_name']}:")
             output.append(f"            jobid: {info['jobid']}")
             if info["output"]:
                 output.append(f"            output: {', '.join(info['output'])}")
@@ -342,6 +361,8 @@ class DefaultFilter:
         Quietness values to filter out.
     debug_dag
         Whether to allow DEBUG_DAG events.
+    verbose
+        Whether full verbose (DEBUG) output is requested.
     dryrun
     printshellcmds
         Whether to allow SHELLCMD events.
@@ -349,6 +370,7 @@ class DefaultFilter:
 
     quiet: Collection["Quietness"]
     debug_dag: bool
+    verbose: bool
     dryrun: bool
     printshellcmds: bool
 
@@ -356,6 +378,7 @@ class DefaultFilter:
         self,
         quiet: Optional[Collection["Quietness"]],
         debug_dag: bool,
+        verbose: bool,
         dryrun: bool,
         printshellcmds: bool,
     ) -> None:
@@ -363,6 +386,7 @@ class DefaultFilter:
             quiet = set()
         self.quiet = quiet
         self.debug_dag = debug_dag
+        self.verbose = verbose
         self.dryrun = dryrun
         self.printshellcmds = printshellcmds
 
@@ -402,7 +426,16 @@ class DefaultFilter:
         # Handle dag_debug specifically
         if event == LogEvent.DEBUG_DAG and not self.debug_dag:
             return False
-        if event == LogEvent.WORKFLOW_STARTED:
+
+        # When debug_dag is enabled without full verbose, the logger level is
+        # raised to DEBUG only so that DEBUG_DAG events get through. Suppress all
+        # other DEBUG-level output so --debug-dag shows just the dag messages.
+        if (
+            self.debug_dag
+            and not self.verbose
+            and record.levelno == logging.DEBUG
+            and event != LogEvent.DEBUG_DAG
+        ):
             return False
 
         return True
@@ -533,6 +566,23 @@ class ColorizingTextHandler(logging.StreamHandler):
         return "".join(message)
 
 
+class _PendingLogfileBuffer(logging.Handler):
+    """Retains records emitted before the log file location is known.
+
+    The log file can only be set up once the Snakefile has been parsed, because a
+    ``workdir:`` directive changes the working directory while parsing. Records
+    emitted until then -- including those a Snakefile logs itself at parse time --
+    are held here and replayed into the log file as soon as it exists.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: List[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
 class LoggerManager:
     """Sets up and manages workflow logging system.
 
@@ -588,7 +638,19 @@ class LoggerManager:
         if settings.log_level_override is not None:
             self.logger.setLevel(settings.log_level_override)
         else:
-            self.logger.setLevel(logging.DEBUG if settings.verbose else logging.INFO)
+            self.logger.setLevel(
+                logging.DEBUG
+                if (settings.verbose or settings.debug_dag)
+                else logging.INFO
+            )
+
+        # Until setup_logfile() knows where the log file goes, hold on to the
+        # records so that none of them are lost.
+        self._default_logfile_handler: Optional[logging.Handler] = None
+        self._pending_logfile_buffer: Optional[_PendingLogfileBuffer] = None
+        if settings.enable_file_logging and not settings.dryrun:
+            self._pending_logfile_buffer = _PendingLogfileBuffer()
+            self.logger.addHandler(self._pending_logfile_buffer)
 
         self.initialized = True
 
@@ -662,6 +724,7 @@ class LoggerManager:
         return DefaultFilter(
             self.settings.quiet,
             self.settings.debug_dag,
+            self.settings.verbose,
             self.settings.dryrun,
             self.settings.printshellcmds,
         )
@@ -677,7 +740,9 @@ class LoggerManager:
         logfile_handler.setFormatter(self._default_formatter())
         logfile_handler.addFilter(self._default_filter())
         logfile_handler.setLevel(
-            logging.DEBUG if self.settings.verbose else logging.INFO
+            logging.DEBUG
+            if (self.settings.verbose or self.settings.debug_dag)
+            else logging.INFO
         )
         logfile_handler.name = "DefaultLogFileHandler"
         return logfile_handler
@@ -715,6 +780,14 @@ class LoggerManager:
         return logfiles
 
     def setup_logfile(self, workdir: Optional[os.PathLike] = None) -> None:
+        if self._default_logfile_handler is not None:
+            # Already set up. This is called once per parse of the Snakefile, and
+            # the API allows parsing more than once per run (e.g. print_compilation()
+            # followed by a workflow execution), which must not open a second
+            # log file. `logfile_handlers` cannot be used for this check: a log
+            # handler plugin that writes to a file populates it before the
+            # default log file is ever set up.
+            return
         if self.settings.enable_file_logging and not self.settings.dryrun:
             if workdir:
                 logdir = os.path.join(workdir, ".snakemake", "log")
@@ -732,30 +805,80 @@ class LoggerManager:
                 handler = self._default_filehandler(logfile)
                 self.logger.addHandler(handler)
                 self.logfile_handlers[handler] = logfile
+                self._default_logfile_handler = handler
+                self._replay_pending_records(handler)
 
             except OSError as e:
+                # Without a log file the buffer has nothing to be replayed into,
+                # so stop retaining records: it would otherwise hold every
+                # record until stop(), while the run carries on.
+                self._discard_pending_records()
                 self.logger.error(f"Failed to setup log file: {e}")
+
+    def _replay_pending_records(self, handler: logging.Handler) -> None:
+        """Write records emitted before the log file existed into it.
+
+        Stops buffering afterwards, so that later records reach `handler`
+        directly.
+        """
+        buffer = self._pending_logfile_buffer
+        if buffer is None:
+            return
+        self._discard_pending_records()
+        for record in buffer.records:
+            if record.levelno >= handler.level:
+                handler.handle(record)
+
+    def _discard_pending_records(self) -> None:
+        """Detach the buffer, dropping any records it still holds."""
+        if self._pending_logfile_buffer is not None:
+            self.logger.removeHandler(self._pending_logfile_buffer)
+            self._pending_logfile_buffer = None
 
     def stop(self) -> None:
         """Shut down logging, removing and closing all log handlers."""
+
+        # If no log file was ever set up (e.g. the run failed before the
+        # Snakefile was parsed), the buffered records have nowhere to go.
+        self._discard_pending_records()
+
         # Stop the queue listener (if it exists) - this finishes processing the remaining records
         # and waits for the thread to exit.
         if self.queue_listener is not None and self.queue_listener._thread is not None:
             self.queue_listener.stop()
 
         # Flush and close plugin handlers managed by the QueueListener
-        # (not attached to the logger).
+        # (not attached to the logger). Acquiring each handler's lock is not necessary, as the
+        # QueueListener was running in its own thread which has been stopped.
         for handler in self.plugin_handlers:
             try:
                 handler.flush()
             except Exception:
                 pass
-            handler.close()
+            try:
+                handler.close()
+            except Exception:
+                pass
 
-        # Remove and close all handlers - this should mostly clean up the global logger instance.
+        # Flush, remove and close all handlers - this should mostly clean up the global logger instance.
         for handler in list(self.logger.handlers):
-            self.logger.removeHandler(handler)
-            handler.close()
+            try:
+                handler.acquire()
+
+                try:
+                    handler.flush()
+                except Exception:
+                    pass
+
+                self.logger.removeHandler(handler)
+
+                try:
+                    handler.close()
+                except Exception:
+                    pass
+
+            finally:
+                handler.release()
 
 
 # Global logger instance
