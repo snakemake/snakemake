@@ -1748,7 +1748,9 @@ def get_argument_parser(
         parse_func=set,
         help="Specify global auxiliary python packages to be deployed (e.g. snakemake plugins). "
         "They will be auto-deployed by Snakemake in an auxiliary environment in the user "
-        "cache directory of the system. Expects pip-compatible version specifications.",
+        "cache directory of the system. Expects pip-compatible version specifications. "
+        "Deployment is lazy and will only occur when needed; use --update-with-pkgs to "
+        "force an update to the latest compatible versions.",
     )
     group_deployment.add_argument(
         "--workflow-with-pkgs",
@@ -1760,7 +1762,14 @@ def get_argument_parser(
         "by Snakemake in the --software-deployment-prefix directory. Note that this "
         "should just be used for packages needed outside of rules. Use rule-specific "
         "definitions for packages needed within rules. Expects pip-compatible version "
-        "specifications.",
+        "specifications. Deployment is lazy and will only occur when needed; use "
+        "--update-with-pkgs to force an update to the latest compatible versions.",
+    )
+    group_deployment.add_argument(
+        "--update-with-pkgs",
+        action="store_true",
+        help="Update the specified auxiliary python packages (--with-pkgs and --workflow-with-pkgs) in "
+        "the deployment environment and exit (will ignore other flags except those related to deployment).",
     )
 
     if mode == ArgparserMode.FULL:
@@ -2019,7 +2028,9 @@ def parse_args(argv):
         )
         runtime_dep_manager.add_global_packages(*pre_args.with_pkgs)
         runtime_dep_manager.add_workflow_packages(*pre_args.workflow_with_pkgs)
-        runtime_dep_manager.deploy_packages()
+        runtime_dep_manager.deploy_packages(pre_args.update_with_pkgs)
+    if pre_args.update_with_pkgs:
+        sys.exit(0)
 
     # parse full args
     parser = get_argument_parser(
