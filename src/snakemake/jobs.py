@@ -1129,6 +1129,7 @@ class Job(
                 self.rule.wrapper,
                 self.dag.workflow.sourcecache,
                 self.dag.workflow.workflow_settings.wrapper_prefix,
+                basedir=self.rule.basedir,
             )
             if script is not None:
                 wait_for_files.append(

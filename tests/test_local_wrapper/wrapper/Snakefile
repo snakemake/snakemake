@@ -1,0 +1,5 @@
+rule local_wrapper:
+    output:
+        "result.yaml"
+    wrapper:
+        "file://wrapper"
