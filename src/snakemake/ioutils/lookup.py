@@ -211,7 +211,8 @@ def lookup(
                             # just return the value if it is only one
                             return res[0]
                         else:
-                            raise LookupError(query=query, msg="Expected a single value but got multiple.")
+                            cardinality = "multiple" if len(res) > 1 else "none"
+                            raise LookupError(query=query, msg=f"Expected a single value but got {cardinality}.")
                     return res
             res = list(res.itertuples(index=cols is None))
             if len(res) == 1:
