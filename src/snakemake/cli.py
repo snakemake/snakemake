@@ -1769,7 +1769,7 @@ def get_argument_parser(
         "--update-with-pkgs",
         action="store_true",
         help="Update the specified auxiliary python packages (--with-pkgs and --workflow-with-pkgs) in "
-        "the deployment environment and exit.",
+        "the deployment environment and exit (will ignore other flags except those related to deployment).",
     )
 
     if mode == ArgparserMode.FULL:
