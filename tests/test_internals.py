@@ -1,6 +1,5 @@
 import asyncio
-import concurrent.futures
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 import os
 import stat
 import threading
@@ -698,10 +697,11 @@ def test_local_executor_cached_or_run_outside_event_loop():
 
     def _make_executor():
         return SimpleNamespace(
+            _cancelled=False,
             workflow=SimpleNamespace(
                 workflow_settings=SimpleNamespace(cache=None),
                 async_run=_fake_async_run,
-            )
+            ),
         )
 
     # 1. Caching disabled: run_func executes with no running event loop and no async_run calls
@@ -779,7 +779,7 @@ def test_local_executor_cached_or_run_outside_event_loop():
     run_calls.clear()
     async_calls.clear()
     cache_events.clear()
-    with pytest.raises(concurrent.futures.CancelledError):
+    with pytest.raises(CancelledError):
         LocalExecutor.cached_or_run(executor, job_miss, _record_run, "pre_cancelled")
     assert run_calls == []
     assert cache_events == []
@@ -866,44 +866,38 @@ def test_local_executor_run_group_job_terminates_service_on_cancel(monkeypatch):
     # Case A: queued consumer future is cancelled while service future is still pending
     terminated.clear()
     killed.clear()
-    service_future = concurrent.futures.Future()
-    consumer_future = concurrent.futures.Future()
+    service_future = Future()
+    consumer_future = Future()
     assert consumer_future.cancel()
     executor = SimpleNamespace(
         _cancelled=False,
         run_single_job=lambda j: service_future if j.is_service else consumer_future,
         workflow=SimpleNamespace(linemaps={}),
-        report_job_success=lambda info: (_ for _ in ()).throw(
-            AssertionError("should not report success")
-        ),
-        report_job_error=lambda info: (_ for _ in ()).throw(
-            AssertionError("should not report error")
-        ),
+        report_job_success=lambda info: pytest.fail("should not report success"),
+        report_job_error=lambda info: pytest.fail("should not report error"),
         handle_job_error=lambda job: None,
     )
-    with pytest.raises(concurrent.futures.CancelledError):
+    with pytest.raises(CancelledError):
         LocalExecutor.run_group_job(executor, group)
     assert terminated == [1]
     assert killed == [2]
     assert service_future.cancelled()
 
-    group_future = concurrent.futures.Future()
-    group_future.set_exception(concurrent.futures.CancelledError())
+    group_future = Future()
+    group_future.set_exception(CancelledError())
     LocalExecutor._callback(executor, SimpleNamespace(job=group), group_future)
 
     # Case B: consumer raises CancelledError inside cached_or_run before starting
     terminated.clear()
     killed.clear()
-    service_future2 = concurrent.futures.Future()
-    consumer_future2 = concurrent.futures.Future()
-    consumer_future2.set_exception(concurrent.futures.CancelledError())
+    service_future2 = Future()
+    consumer_future2 = Future()
+    consumer_future2.set_exception(CancelledError())
     executor2 = SimpleNamespace(
-        _cancelled=True,
+        _cancelled=False,
         run_single_job=lambda j: service_future2 if j.is_service else consumer_future2,
     )
-    # _cancelled is checked before/during submission, so flip it only after consumer returns
-    executor2._cancelled = False
-    with pytest.raises(concurrent.futures.CancelledError):
+    with pytest.raises(CancelledError):
         LocalExecutor.run_group_job(executor2, group)
     assert terminated == [1]
     assert killed == [2]
@@ -911,7 +905,7 @@ def test_local_executor_run_group_job_terminates_service_on_cancel(monkeypatch):
     # Case C: pool shuts down mid-submission while _cancelled becomes True
     terminated.clear()
     killed.clear()
-    service_future3 = concurrent.futures.Future()
+    service_future3 = Future()
 
     def _submit_mid_cancel(j):
         if j.is_service:
@@ -920,7 +914,7 @@ def test_local_executor_run_group_job_terminates_service_on_cancel(monkeypatch):
         raise RuntimeError("cannot schedule new futures after shutdown")
 
     executor3 = SimpleNamespace(_cancelled=False, run_single_job=_submit_mid_cancel)
-    with pytest.raises(concurrent.futures.CancelledError):
+    with pytest.raises(CancelledError):
         LocalExecutor.run_group_job(executor3, group)
     assert terminated == [1]
     assert killed == [2]

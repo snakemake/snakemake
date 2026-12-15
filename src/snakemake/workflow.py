@@ -360,7 +360,7 @@ class Workflow(WorkflowExecutorInterface):
                 try:
                     runner.close()
                 except RuntimeError as e:
-                    if loop is not None and loop._default_executor is None:
+                    if loop is not None:
                         loop._default_executor = self._async_executor
                     logger.debug(
                         f"Could not close async event loop for thread {threadid} during teardown: {e}"
