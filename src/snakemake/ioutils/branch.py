@@ -1,4 +1,5 @@
 from collections.abc import Callable, Mapping
+import sys
 from typing import Optional, Union
 
 
@@ -25,12 +26,9 @@ def branch(
     If any such function is given to any of those arguments, this function returns a derived
     input function that will be evaluated once the wildcards are known.
     """
-    from pandas import isna
-    from pandas.api.types import is_scalar
 
     def convert_none(value):
-        if is_scalar(value) and isna(value):
-            # Value can be None, numpy.nan, pandas.NA, pandas.NaT
+        if is_pandas_na(value):
             return []
         return value or []
 
@@ -72,3 +70,12 @@ def branch(
         return inner
     else:
         return do_branch(None)
+
+
+def is_pandas_na(value):
+    if "pandas" in sys.modules:
+        from pandas import isna
+        from pandas.api.types import is_scalar
+
+        return isna(value) and is_scalar(value)
+    return False
