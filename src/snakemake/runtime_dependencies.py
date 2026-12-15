@@ -15,7 +15,7 @@ from functools import partial
 from threading import Thread
 from datetime import timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Iterable, Optional, Set
 import subprocess as sp
 import time
 
@@ -53,8 +53,8 @@ class RuntimeDependencyManager:
             / version_path,
         }
         self._packages: Dict[PackageType, Dict[str, Requirement]] = {
-            PackageType.WORKFLOW: dict(),
-            PackageType.GLOBAL: dict(),
+            PackageType.WORKFLOW: {},
+            PackageType.GLOBAL: {},
         }
         self._uv_exec: Optional[str] = None
 
