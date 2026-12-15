@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 import stat
 import threading
+import time
 from collections import Counter, namedtuple
 from functools import partial
 from types import SimpleNamespace
@@ -544,6 +545,15 @@ def test_scheduler_shutdown_and_cancel_include_local_executor():
     assert primary.calls == ["shutdown", "cancel"]
     assert local.calls == ["shutdown", "cancel"]
 
+    primary_no_wait = _RecordingExecutor()
+    local_no_wait = _RecordingExecutor()
+    scheduler_no_wait = SimpleNamespace(
+        _executor=primary_no_wait, _local_executor=local_no_wait
+    )
+    JobScheduler._shutdown_executors(scheduler_no_wait, wait_local=False)
+    assert primary_no_wait.calls == ["shutdown"]
+    assert local_no_wait.calls == ["cancel"]
+
     # Local executor is still cleaned up if primary raises, and None is tolerated
     failing_primary = _RecordingExecutor(fail_on="shutdown")
     local2 = _RecordingExecutor()
@@ -573,6 +583,7 @@ def test_scheduler_shutdown_and_cancel_include_local_executor():
                     has_unfinished_queue_input_jobs=lambda: False,
                 ),
                 remote_execution_settings=SimpleNamespace(immediate_submit=False),
+                linemaps={},
             ),
             _open_jobs=threading.Semaphore(1),
             _lock=threading.Lock(),
@@ -607,6 +618,14 @@ def test_scheduler_shutdown_and_cancel_include_local_executor():
     assert JobScheduler.schedule(ok_stub) is True
     assert ok_stub._executor.calls == ["shutdown"]
     assert ok_stub._local_executor.calls == ["shutdown"]
+
+    # executor_error while jobs are running shuts down primary and cancels local executor
+    err_stub = _make_schedule_stub(lambda: None)
+    err_stub._executor_error = RuntimeError("remote boom")
+    err_stub.running = {object()}
+    assert JobScheduler.schedule(err_stub) is False
+    assert err_stub._executor.calls == ["shutdown"]
+    assert err_stub._local_executor.calls == ["cancel"]
 
 
 def test_workflow_tear_down_skips_running_event_loop():
@@ -739,3 +758,83 @@ def test_local_executor_cached_or_run_outside_event_loop():
     assert run_calls == []
     assert cache_events == [("fetch", job_hit)]
     assert len(async_calls) == 1
+
+    # 4. Cancelled during run_func: cache.store is skipped
+    run_calls.clear()
+    async_calls.clear()
+    cache_events.clear()
+
+    def _cancelling_run(arg):
+        run_calls.append(arg)
+        executor._cancelled = True
+
+    job_cancelled = SimpleNamespace(rule=SimpleNamespace(cache=_MissCache()))
+    LocalExecutor.cached_or_run(executor, job_cancelled, _cancelling_run, "cancelled")
+    assert run_calls == ["cancelled"]
+    assert cache_events == [("fetch", job_cancelled)]
+    assert len(async_calls) == 1
+
+
+def test_local_executor_cancel_does_not_wait_and_cancels_queued():
+    pool = ThreadPoolExecutor(max_workers=1)
+    successes = []
+    errors = []
+    executor = SimpleNamespace(
+        pool=pool,
+        _cancelled=False,
+        workflow=SimpleNamespace(linemaps={}),
+        report_job_success=successes.append,
+        report_job_error=errors.append,
+        handle_job_error=lambda job: None,
+    )
+    executor._callback = partial(LocalExecutor._callback, executor)
+
+    entered = threading.Event()
+    release = threading.Event()
+    queued_ran = threading.Event()
+
+    def _blocking_job():
+        entered.set()
+        release.wait(timeout=5)
+
+    def _queued_job():
+        queued_ran.set()
+
+    running_future = pool.submit(_blocking_job)
+    running_future.add_done_callback(
+        partial(executor._callback, SimpleNamespace(job="running"))
+    )
+    queued_future = pool.submit(_queued_job)
+    queued_future.add_done_callback(
+        partial(executor._callback, SimpleNamespace(job="queued"))
+    )
+
+    try:
+        assert entered.wait(timeout=5)
+        start = time.monotonic()
+        LocalExecutor.cancel(executor)
+        elapsed = time.monotonic() - start
+
+        assert elapsed < 1.0
+        assert not release.is_set()
+        assert executor._cancelled is True
+        assert queued_future.cancelled()
+        assert not queued_ran.is_set()
+        assert errors == []
+    finally:
+        release.set()
+        running_future.result(timeout=5)
+        pool.shutdown(wait=True)
+
+    # Normal shutdown still waits for running jobs to finish
+    pool2 = ThreadPoolExecutor(max_workers=1)
+    finished = threading.Event()
+    executor2 = SimpleNamespace(pool=pool2)
+
+    def _short_job():
+        time.sleep(0.05)
+        finished.set()
+
+    pool2.submit(_short_job)
+    LocalExecutor.shutdown(executor2)
+    assert finished.is_set()

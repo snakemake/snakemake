@@ -79,6 +79,7 @@ class Executor(RealExecutor):
         workers = cores + 5 if cores is not None else 5
         self.workers = workers
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.workers)
+        self._cancelled = False
 
     def get_exec_mode(self):
         return ExecMode.SUBPROCESS
@@ -229,6 +230,8 @@ class Executor(RealExecutor):
         """
         Either retrieve result from cache, or run job with given function.
         """
+        if getattr(self, "_cancelled", False):
+            return
         cache = (
             self.workflow.workflow_settings.cache is not None
             and job.rule.cache
@@ -240,15 +243,18 @@ class Executor(RealExecutor):
                 return
             except CacheMissException:
                 pass
+        if getattr(self, "_cancelled", False):
+            return
         run_func(*args)
-        if cache:
+        if cache and not getattr(self, "_cancelled", False):
             self.workflow.async_run(job.rule.cache.store(job))
 
     def shutdown(self):
         self.pool.shutdown()
 
     def cancel(self):
-        self.pool.shutdown()
+        self._cancelled = True
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
     def _callback(self, job_info: SubmittedJobInfo, future):
         try:
@@ -256,6 +262,9 @@ class Executor(RealExecutor):
             if ex is not None:
                 raise ex
             self.report_job_success(job_info)
+        except concurrent.futures.CancelledError:
+            # Future was cancelled during executor cancellation.
+            return
         except _ProcessPoolExceptions:
             self.handle_job_error(job_info.job)
             # no error callback, just silently ignore the interrupt as the main scheduler is also killed

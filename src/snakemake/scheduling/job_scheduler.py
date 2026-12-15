@@ -261,7 +261,7 @@ class JobScheduler(JobSchedulerExecutorInterface):
 
                     if executor_error or not running:
                         logger.info("Shutting down, this might take some time.")
-                        self._shutdown_executors()
+                        self._shutdown_executors(wait_local=not running)
                         if not user_kill:
                             logger.error(_ERROR_MSG_FINAL)
                         return False
@@ -422,13 +422,16 @@ class JobScheduler(JobSchedulerExecutorInterface):
             self._cancel_executors()
             raise e
 
-    def _shutdown_executors(self) -> None:
+    def _shutdown_executors(self, wait_local: bool = True) -> None:
         """Shut down the primary executor and any separate local executor."""
         try:
             self._executor.shutdown()
         finally:
             if self._local_executor is not None:
-                self._local_executor.shutdown()
+                if wait_local:
+                    self._local_executor.shutdown()
+                else:
+                    self._local_executor.cancel()
 
     def _cancel_executors(self) -> None:
         """Cancel the primary executor and any separate local executor."""
