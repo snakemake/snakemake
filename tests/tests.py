@@ -4053,3 +4053,54 @@ def test_delete_temp_fs():
         temp_file
     ), "temp file was not removed in main working directory"
     shutil.rmtree(outdir)
+
+
+def test_workdir_directive_logfile_placement():
+    # check that a workdir: directive controls where .snakemake/log is created,
+    # see https://github.com/snakemake/snakemake/issues/4188
+    path = dpath("test_workdir_directive_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        # shellcmd, because the directive is only exercised when no workdir is
+        # passed explicitly, as --directory would.
+        run(
+            path,
+            shellcmd="snakemake --cores 1",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists(), "the directive did not take effect"
+        assert list(
+            (workdir / ".snakemake" / "log").glob("*.snakemake.log")
+        ), "no log file in the workflow working directory"
+        assert not (
+            Path(tmpdir) / ".snakemake" / "log"
+        ).exists(), "log file was created in the launch directory"
+
+
+def test_directory_flag_logfile_placement():
+    # check that --directory keeps controlling where .snakemake/log is created
+    path = dpath("test_directory_flag_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        run(
+            path,
+            shellcmd="snakemake --cores 1 --directory workdir",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists()
+        assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+        assert not (Path(tmpdir) / ".snakemake" / "log").exists()
+
+
+def test_module_hook_logfile():
+    # check that a module's hook receives the log file and not an empty list:
+    # the hooks are registered while the Snakefile is parsed, before the log
+    # file is set up
+    path = dpath("test_module_hook_logfile")
+    with prepare_tmpdir(path) as tmpdir:
+        run(path, cleanup=False, tmpdir=tmpdir)
+        hook_log = Path(tmpdir) / "hook_log.txt"
+        assert hook_log.exists(), "the module onsuccess hook did not run"
+        assert hook_log.read_text().strip().endswith(".snakemake.log")

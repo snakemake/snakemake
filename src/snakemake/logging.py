@@ -809,6 +809,10 @@ class LoggerManager:
                 self._replay_pending_records(handler)
 
             except OSError as e:
+                # Without a log file the buffer has nothing to be replayed into,
+                # so stop retaining records: it would otherwise hold every
+                # record until stop(), while the run carries on.
+                self._discard_pending_records()
                 self.logger.error(f"Failed to setup log file: {e}")
 
     def _replay_pending_records(self, handler: logging.Handler) -> None:

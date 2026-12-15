@@ -1,0 +1,15 @@
+module mod:
+    snakefile:
+        "mod/Snakefile"
+
+
+use rule * from mod as mod_*
+
+
+rule all:
+    input:
+        "out.txt",
+
+
+onsuccess:
+    mod.onsuccess()
