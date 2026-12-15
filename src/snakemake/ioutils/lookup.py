@@ -103,18 +103,19 @@ NODEFAULT = object()
 
 
 def lookup(
-    dpath: Optional[str] = None,
     query: Optional[str] = None,
+    dpath: Optional[str] = None,
     cols: Optional[Union[List[str], str]] = None,
     is_nrows: Optional[int] = None,
     within=None,
     default=NODEFAULT,
+    scalar: bool = False,
     **namespace,
 ):
     """Lookup values in a pandas dataframe, series, or python mapping (e.g. dict).
 
     Required argument ``within`` should be a pandas dataframe or series (in which
-    case use ``query``, and optionally ``cols`` and ``is_nrows``), or a Python
+    case use ``query``, and optionally ``cols``, ``is_nrows`` and ``scalar``), or a Python
     mapping like a dict (in which case use the ``dpath`` argument is used).
 
     In case of a pandas dataframe (see https://pandas.pydata.org),
@@ -135,7 +136,9 @@ def lookup(
     ``lookup(query="sample == '{sample}'", within=samples, cols=["somecolumn"])`` or to
     a single column, e.g.
     ``lookup(query="sample == '{sample}'", within=samples, cols="somecolumn")``.
-    In the latter case, just a list of items in that column is returned.
+    In the latter case, the scalar value is returned when the query matches a
+    single row and scalar=True.
+    In case of scalar=False, the result is returned as a list, even if it matches a single row.
     Finally, if the integer argument ``is_nrows`` is used, this returns true
     if there are that many rows in the query results, false otherwise.
 
@@ -169,6 +172,14 @@ def lookup(
     if is_nrows is not None and not isinstance(is_nrows, int):
         raise error(msg="The is_nrows argument has to be an int.")
 
+    if query is not None and dpath is not None:
+        raise error(msg="Cannot provide both query and dpath arguments.")
+
+    if query is not None and isinstance(within, Mapping):
+        # The query is actually meant to be a dpath, maybe provided unnamed.
+        dpath = query
+        query = None
+
     if query is not None:
         if isinstance(within, Mapping):
             raise error(
@@ -194,7 +205,18 @@ def lookup(
                 res = res[cols]
                 if not isinstance(cols, list):
                     # single column select, just return a list of values
-                    return res.to_list()
+                    res = res.to_list()
+                    if scalar:
+                        if len(res) == 1:
+                            # just return the value if it is only one
+                            return res[0]
+                        else:
+                            cardinality = "multiple" if len(res) > 1 else "none"
+                            raise LookupError(
+                                query=query,
+                                msg=f"Expected a single value but got {cardinality}.",
+                            )
+                    return res
             res = list(res.itertuples(index=cols is None))
             if len(res) == 1:
                 # just return the item if it is only one
