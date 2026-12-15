@@ -459,8 +459,6 @@ If the query results in multiple rows, the result is returned as a list of
 named tuples with the column names as attributes.
 If the query results in a single row, the result is returned as a single
 named tuple with the column names as attributes.
-If the query results in a single row and the cols parameter is a string,
-the result is returned as a single item.
 If the query or dpath parameter is given a function, the function will be evaluated with wildcards passed as the first argument.
 If the dpath is not found or the query returns no matching rows, the ``default`` fallback
 value is returned if provided. Otherwise, a ``LookupError`` is raised (for dpath) or an empty list is returned (for query).

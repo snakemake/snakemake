@@ -1,7 +1,7 @@
-import re
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from functools import partial
+import re
 from typing import List, Optional, Union
 
 import snakemake.io
