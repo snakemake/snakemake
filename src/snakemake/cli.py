@@ -2029,8 +2029,8 @@ def parse_args(argv):
         runtime_dep_manager.add_global_packages(*pre_args.with_pkgs)
         runtime_dep_manager.add_workflow_packages(*pre_args.workflow_with_pkgs)
         runtime_dep_manager.deploy_packages(pre_args.update_with_pkgs)
-        if pre_args.update_with_pkgs:
-            sys.exit(0)
+    if pre_args.update_with_pkgs:
+        sys.exit(0)
 
     # parse full args
     parser = get_argument_parser(
