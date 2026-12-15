@@ -11,6 +11,13 @@ Sometimes, new features are added that do not require, but make it strongly advi
 
 Below are migration hints for particular Snakemake versions.
 
+Migrating to Snakemake 10
+-------------------------
+
+Workflow definitions
+^^^^^^^^^^^^^^^^^^^^
+
+
 Migrating to Snakemake 9
 ------------------------
 

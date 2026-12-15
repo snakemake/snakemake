@@ -661,3 +661,37 @@ def test_stop_closes_handlers():
         assert (
             len(handler.records) == 1
         ), f"Expected 1 record delivered to {desc} handler, got {len(handler.records)}"
+
+
+def test_failed_logfile_setup_stops_buffering(tmp_path, monkeypatch):
+    """A log file that cannot be created must not leave records buffered.
+
+    Records are held in memory until the log file exists. If it never does,
+    there is nothing to replay them into, so the buffer has to be detached --
+    otherwise it would retain every record of the run until ``stop()``.
+    """
+    from snakemake.logging import LoggerManager
+    from snakemake.settings.types import OutputSettings
+
+    monkeypatch.chdir(tmp_path)
+    # Make `.snakemake/log` impossible to create: `.snakemake` is a plain file.
+    (tmp_path / ".snakemake").write_text("not a directory")
+
+    test_logger = logging.getLogger("test_failed_logfile_setup_stops_buffering")
+    settings = OutputSettings(skip_plugin_handlers=True, enable_file_logging=True)
+    manager = LoggerManager(test_logger, settings)
+
+    try:
+        buffer = manager._pending_logfile_buffer
+        assert buffer is not None, "records should be buffered before setup"
+        assert buffer in test_logger.handlers
+
+        manager.setup_logfile()
+
+        # Setup failed, so no log file was opened ...
+        assert manager._default_logfile_handler is None
+        # ... and the buffer is detached rather than retaining the whole run.
+        assert manager._pending_logfile_buffer is None
+        assert buffer not in test_logger.handlers
+    finally:
+        manager.stop()

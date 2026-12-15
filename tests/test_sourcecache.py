@@ -1,13 +1,45 @@
+import errno
+import logging
 import os
 from pathlib import Path
 import tempfile
 from unittest.mock import patch, sentinel
+
+import git
+import pytest
+import tenacity
+
+from snakemake.exceptions import WorkflowError
+from snakemake.logging import logger
 from snakemake.sourcecache import (
     GenericSourceFile,
     GithubFile,
     GitlabFile,
+    HostedGitRepo,
+    LocalGitFile,
+    SourceCache,
     infer_source_file,
 )
+from snakemake.common.urls import redact_url_secrets
+
+GIT_FILE_CONTENTS = {
+    "non_utf8.bin": b"\x87\x00\xff\n",
+    "final_newline.txt": b"text\n",
+    "two_final_newlines.txt": b"text\n\n",
+    "no_final_newline.txt": b"text",
+}
+
+
+@pytest.fixture
+def git_repo(tmp_path):
+    repo_path = tmp_path / "repo"
+    repo = git.Repo.init(repo_path)
+    for name, content in GIT_FILE_CONTENTS.items():
+        (repo_path / name).write_bytes(content)
+    repo.index.add(list(GIT_FILE_CONTENTS))
+    repo.index.commit("add files")
+    yield repo
+    repo.close()
 
 
 def test_gitlabfile_host_propagation():
@@ -236,3 +268,206 @@ def test_hosted_repo_cache_key_distinguishes_provider_and_host():
     finally:
         GithubFile._hosted_repos = old_cache
         GitlabFile._hosted_repos = old_cache
+
+
+@pytest.mark.parametrize("name", GIT_FILE_CONTENTS)
+def test_local_git_file_preserves_bytes(git_repo, tmp_path, name):
+    file = LocalGitFile(git_repo.working_dir, name, commit=git_repo.head.commit.hexsha)
+
+    with SourceCache(tmp_path / "cache").open(file, "rb") as content:
+        assert content.read() == GIT_FILE_CONTENTS[name]
+
+
+def make_hosted_file(git_repo, cache_path, path):
+    """Return a GithubFile served from a local bare clone of git_repo.
+
+    HostedGitRepo reuses an existing clone instead of cloning from the
+    network, so placing one where it looks makes the test run offline.
+    """
+    file = GithubFile(repo="owner/repo", path=path, commit=git_repo.head.commit.hexsha)
+    file.cache_path = cache_path
+    git.Repo.clone_from(
+        git_repo.working_dir, file.cache_path / file.host / file.repo, bare=True
+    ).close()
+    return file
+
+
+@pytest.mark.parametrize("name", GIT_FILE_CONTENTS)
+def test_hosted_git_file_preserves_bytes(git_repo, tmp_path, name):
+    source_cache = SourceCache(tmp_path / "cache")
+    file = make_hosted_file(git_repo, source_cache.cache_path, name)
+
+    with (
+        patch.dict(GithubFile._hosted_repos, clear=True),
+        source_cache.open(file, "rb") as content,
+    ):
+        assert content.read() == GIT_FILE_CONTENTS[name]
+
+
+def test_local_git_file_missing_path_raises_workflow_error(git_repo, tmp_path):
+    file = LocalGitFile(
+        git_repo.working_dir, "missing.txt", commit=git_repo.head.commit.hexsha
+    )
+
+    with pytest.raises(WorkflowError, match="Failed to get local git source file"):
+        SourceCache(tmp_path / "cache").open(file, "rb")
+
+
+def test_hosted_git_file_missing_path_raises_workflow_error(git_repo, tmp_path):
+    file = make_hosted_file(git_repo, tmp_path / "cache", "missing.txt")
+
+    with (
+        patch.dict(GithubFile._hosted_repos, clear=True),
+        pytest.raises(WorkflowError, match="Failed to get git source file"),
+    ):
+        file.open()
+
+
+def _bare_clone_into(to_path, **kwargs):
+    git.Repo.init(to_path, bare=True).close()
+
+
+def test_hosted_git_repo_clone_lost_race(tmp_path):
+    cache_path = tmp_path / "cache"
+    repo_clone = cache_path / "github.com" / "owner" / "repo"
+
+    def clone_while_other_process_wins(url, to_path, **kwargs):
+        # Another process moves its clone to the final location first.
+        _bare_clone_into(repo_clone)
+        (repo_clone / "other-process").touch()
+        _bare_clone_into(to_path)
+
+    with patch.object(
+        git.Repo, "clone_from", side_effect=clone_while_other_process_wins
+    ):
+        hosted_repo = HostedGitRepo("owner/repo", cache_path, "", "github.com")
+
+    assert hosted_repo.repo_clone == repo_clone
+    # The clone of the other process stays, and the own clone is removed.
+    assert (repo_clone / "other-process").exists()
+    assert os.listdir(repo_clone.parent) == ["repo"]
+
+
+def test_hosted_git_repo_clone_is_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(HostedGitRepo._clone.retry, "wait", tenacity.wait_none())
+    cache_path = tmp_path / "cache"
+    calls = []
+
+    def fail_once(url, to_path, **kwargs):
+        calls.append(to_path)
+        if len(calls) == 1:
+            raise git.GitCommandError("clone", 128, "temporary network error")
+        _bare_clone_into(to_path)
+
+    with patch.object(git.Repo, "clone_from", side_effect=fail_once):
+        hosted_repo = HostedGitRepo("owner/repo", cache_path, "", "github.com")
+
+    assert len(calls) == 2
+    assert hosted_repo.repo_clone.exists()
+    # The temporary directory of the failed attempt is removed.
+    assert os.listdir(hosted_repo.repo_clone.parent) == ["repo"]
+
+
+def test_hosted_git_repo_clone_gives_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(HostedGitRepo._clone.retry, "wait", tenacity.wait_none())
+    cache_path = tmp_path / "cache"
+    error = git.GitCommandError(
+        ["git", "clone", "https://user:secret@github.com/owner/repo"], 128
+    )
+
+    with (
+        patch.object(git.Repo, "clone_from", side_effect=error) as clone_from,
+        pytest.raises(
+            WorkflowError, match="Failed to clone github.com/owner/repo"
+        ) as e,
+    ):
+        HostedGitRepo("owner/repo", cache_path, "user:secret@", "github.com")
+
+    assert "secret" not in str(e.value)
+    assert clone_from.call_count == 3
+    assert os.listdir(cache_path / "github.com" / "owner") == []
+
+
+def test_hosted_git_repo_clone_removes_temp_dir_after_rename_error(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(HostedGitRepo._clone.retry, "wait", tenacity.wait_none())
+    cache_path = tmp_path / "cache"
+    error = PermissionError(errno.EACCES, "Permission denied")
+
+    with (
+        patch.object(
+            git.Repo,
+            "clone_from",
+            side_effect=lambda url, to_path, **kwargs: _bare_clone_into(to_path),
+        ),
+        patch("snakemake.sourcecache.os.rename", side_effect=error) as rename,
+        pytest.raises(PermissionError),
+    ):
+        HostedGitRepo("owner/repo", cache_path, "", "github.com")
+
+    assert rename.call_count == 3
+    # No attempt leaves its temporary clone.
+    assert os.listdir(cache_path / "github.com" / "owner") == []
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://user:secret@example.com/path/file.txt",
+            "https://***@example.com/path/file.txt",
+        ),
+        # An unencoded @ in the password. The host starts after the last @.
+        (
+            "https://user:p@ss@secret@example.com/path/file.txt",
+            "https://***@example.com/path/file.txt",
+        ),
+        (
+            "https://example.com/data?access_token=secret",
+            "https://example.com/data?access_token=***",
+        ),
+        # An apostrophe is valid in the user information and in a query value.
+        (
+            "https://user:pa'secret@example.com/data?token=t'secret",
+            "https://***@example.com/data?token=***",
+        ),
+    ],
+)
+def test_exists_does_not_log_url_credentials(tmp_path, caplog, url, expected):
+    source_cache = SourceCache(tmp_path / "cache")
+
+    error = WorkflowError(f"Failed for {url} with header Authorization: hdrsecret")
+
+    with (
+        patch.object(SourceCache, "cache", side_effect=error),
+        caplog.at_level(logging.DEBUG, logger=logger.name),
+    ):
+        assert not source_cache.exists(GenericSourceFile(url))
+
+    assert f"Source file {expected} is not accessible (WorkflowError)." in caplog.text
+    # The message of the exception is not logged.
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("https://user:p@ss@example.com/a", "https://***@example.com/a"),
+        ("ftp://u@host?x=1@y", "ftp://***@host?x=***"),
+        ("https://u:pa'ss@host/a?t='x", "https://***@host/a?t=***"),
+        # Outer whitespace does not stop the redaction.
+        (" https://u:p@host/a?t=x", "https://***@host/a?t=***"),
+        ("\nhttps://u:p@host/a?t=x\n", "https://***@host/a?t=***"),
+        # All query values, also values without a key. The fragment stays.
+        (
+            "https://example.com/a?token=t1&sig=t2&flag&=t3#part",
+            "https://example.com/a?token=***&sig=***&***&=***#part",
+        ),
+        # URLs without credentials or query stay the same.
+        ("https://example.com/a@b", "https://example.com/a@b"),
+        ("s3://bucket/key", "s3://bucket/key"),
+    ],
+)
+def test_redact_url_secrets(url, expected):
+    assert redact_url_secrets(url) == expected

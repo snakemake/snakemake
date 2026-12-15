@@ -360,8 +360,21 @@ class _IOFile(AnnotatedStringFormatMixin, str):
         new._is_callable = self._is_callable
         new._file = self._file
         new.rule = self.rule
+        new._regex = None
+        new._wildcard_constraints = None
         if new.is_storage:
             new.storage_object._iofile = new
+        return new
+
+    def __copy__(self) -> "_IOFile":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        # The flags live in _file. A plain str there cannot hold flags.
+        if isinstance(self._file, AnnotatedStringInterface):
+            new._file = copy.copy(self._file)
+        else:
+            new._file = AnnotatedString(self._file)
         return new
 
     def is_callable(self) -> bool:
@@ -492,7 +505,13 @@ class _IOFile(AnnotatedStringFormatMixin, str):
     @property
     def multiext_prefix(self):
         multiext_value = get_flag_value(self._file, "multiext")
-        return multiext_value.prefix if multiext_value is not None else None
+        if multiext_value is None:
+            return None
+        prefix = multiext_value.prefix
+        if self.rule is not None:
+            # Match the pathvar expansion applied to the output filename.
+            return self.rule.pathvars.apply(prefix)
+        return prefix
 
     @property
     def should_keep_local(self):
@@ -588,48 +607,9 @@ class _IOFile(AnnotatedStringFormatMixin, str):
         # We first do a normal stat.
         file = str(self.file)
         try:
-            _stat = os.stat(file, follow_symlinks=False)
-
-            is_symlink = stat.S_ISLNK(_stat.st_mode)
-            is_dir = stat.S_ISDIR(_stat.st_mode)
-            mtime = _stat.st_mtime
-
-            def get_dir_mtime():
-                # Try whether we have a timestamp file for it.
-                return os.stat(
-                    os.path.join(file, ".snakemake_timestamp"),
-                    follow_symlinks=True,
-                ).st_mtime
-
-            if not is_symlink:
-                if is_dir:
-                    try:
-                        mtime = get_dir_mtime()
-                    except FileNotFoundError:
-                        # No timestamp, hence go on as if it is a file.
-                        pass
-
-                # In the usual case, not a dir, not a symlink.
-                # We need just a single stat call.
-                return Mtime(local=mtime, storage=mtime_in_storage)
-
-            else:
-                # In case of a symlink, we need the stats for the target file/dir.
-                target_stat = os.stat(file, follow_symlinks=True)
-                # Further, we need to check again if this is a directory.
-                is_dir = stat.S_ISDIR(target_stat.st_mode)
-                mtime_target = target_stat.st_mtime
-
-                if is_dir:
-                    try:
-                        mtime_target = get_dir_mtime()
-                    except FileNotFoundError:
-                        # No timestamp, hence go on as if it is a file.
-                        pass
-
-                return Mtime(
-                    local=mtime, local_target=mtime_target, storage=mtime_in_storage
-                )
+            return self._mtime_from_lstat(
+                os.stat(file, follow_symlinks=False), mtime_in_storage
+            )
 
         except FileNotFoundError:
             if self.is_storage:
@@ -643,6 +623,83 @@ class _IOFile(AnnotatedStringFormatMixin, str):
             raise WorkflowError(
                 f"Unable to obtain modification time of file {file} because of missing "
                 "read permissions."
+            )
+
+    async def local_mtime_if_exists(self) -> Optional[float]:
+        """Return the local mtime, or None if the file does not exist locally.
+
+        Same result as checking exists_local() before reading
+        mtime_uncached(skip_storage=True).local(), but a regular file needs a single
+        stat call. Except for links, this does not consult the IOCache, which is
+        inactive once jobs run.
+        """
+        path = self.file
+        try:
+            lstat_result = os.stat(path, follow_symlinks=False)
+        except (OSError, ValueError):
+            # os.path.exists returns False in these cases as well
+            return None
+        if (
+            stat.S_ISLNK(lstat_result.st_mode)
+            # other reparse points on Windows, e.g. junctions
+            or getattr(lstat_result, "st_reparse_tag", 0)
+        ) and not await self.exists_local():
+            # broken link
+            return None
+        try:
+            return self._mtime_from_lstat(lstat_result).local()
+        except (FileNotFoundError, PermissionError):
+            # let mtime_uncached report the error
+            return (await self.mtime_uncached(skip_storage=True)).local()
+
+    def _mtime_from_lstat(
+        self, lstat_result: os.stat_result, mtime_in_storage: Optional[float] = None
+    ) -> Mtime:
+        """Obtain mtime from the result of os.stat(self.file, follow_symlinks=False).
+
+        Directories and symlinks need further stat calls (see mtime_uncached),
+        whose errors are raised to the caller.
+        """
+        file = str(self.file)
+        is_symlink = stat.S_ISLNK(lstat_result.st_mode)
+        is_dir = stat.S_ISDIR(lstat_result.st_mode)
+        mtime = lstat_result.st_mtime
+
+        def get_dir_mtime():
+            # Try whether we have a timestamp file for it.
+            return os.stat(
+                os.path.join(file, ".snakemake_timestamp"),
+                follow_symlinks=True,
+            ).st_mtime
+
+        if not is_symlink:
+            if is_dir:
+                try:
+                    mtime = get_dir_mtime()
+                except FileNotFoundError:
+                    # No timestamp, hence go on as if it is a file.
+                    pass
+
+            # In the usual case, not a dir, not a symlink.
+            # We need just a single stat call.
+            return Mtime(local=mtime, storage=mtime_in_storage)
+
+        else:
+            # In case of a symlink, we need the stats for the target file/dir.
+            target_stat = os.stat(file, follow_symlinks=True)
+            # Further, we need to check again if this is a directory.
+            is_dir = stat.S_ISDIR(target_stat.st_mode)
+            mtime_target = target_stat.st_mtime
+
+            if is_dir:
+                try:
+                    mtime_target = get_dir_mtime()
+                except FileNotFoundError:
+                    # No timestamp, hence go on as if it is a file.
+                    pass
+
+            return Mtime(
+                local=mtime, local_target=mtime_target, storage=mtime_in_storage
             )
 
     @property
@@ -1061,6 +1118,13 @@ class AnnotatedString(AnnotatedStringFormatMixin, str):
         new.callable = self.callable
         return new
 
+    def __copy__(self) -> "AnnotatedString":
+        """Return a copy with its own flags, which can change without changing
+        the flags of self."""
+        new = self.new_from(self)
+        new.flags = self.flags.copy()
+        return new
+
     def is_callable(self) -> bool:
         return self.callable is not None
 
@@ -1089,6 +1153,10 @@ def is_flagged(value: MaybeAnnotated, flag: str) -> bool:
 
 def flag(value, flag_type, flag_value: Any = True):
     if isinstance(value, AnnotatedStringInterface):
+        # Flag a copy, not value itself: value can be in use elsewhere and has
+        # to keep its flags there. E.g. ancient(rules.a.output) must not make
+        # the output of rule a ancient (#4166).
+        value = copy.copy(value)
         value.flags[flag_type] = flag_value
         return value
     if not_iterable(value):

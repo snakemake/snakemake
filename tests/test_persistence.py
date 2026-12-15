@@ -17,6 +17,7 @@ from snakemake.persistence import RECORD_FORMAT_VERSION, ParamsChange
 
 import pytest
 
+from snakemake.exceptions import LockException
 from snakemake.persistence import MetadataRecord
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
@@ -156,6 +157,46 @@ class TestLocking:
         lockdir = tmp_path / ".snakemake" / "locks"
         lock_files = list(lockdir.glob("*.lock"))
         assert len(lock_files) == 0
+
+    @staticmethod
+    def _make_locking_persistence(tmp_path, outputs):
+        p = _make_persistence(tmp_path)
+        p.all_inputfiles = lambda: []
+        p.all_outputfiles = lambda: outputs
+        return p
+
+    def test_unlock_keeps_locks_of_other_instances(self, tmp_path):
+        # Regression test for issue #4413: a finishing instance must only
+        # remove its own lock files, not those of other running instances.
+        running = self._make_locking_persistence(tmp_path, ["a.txt"])
+        finishing = self._make_locking_persistence(tmp_path, ["b.txt"])
+        newcomer = self._make_locking_persistence(tmp_path, ["a.txt"])
+        lockdir = tmp_path / ".snakemake" / "locks"
+
+        with running.lock():
+            running_locks = sorted(lockdir.glob("*.lock"))
+            assert running_locks
+            with finishing.lock():
+                pass
+            assert sorted(lockdir.glob("*.lock")) == running_locks
+            assert newcomer.locked
+            with pytest.raises(LockException):
+                with newcomer.lock():
+                    pass
+        assert not list(lockdir.glob("*.lock"))
+        assert not newcomer.locked
+
+    def test_cleanup_locks_removes_all_locks(self, tmp_path):
+        # --unlock must still remove the locks of all instances.
+        running = self._make_locking_persistence(tmp_path, ["a.txt"])
+        unlocker = self._make_locking_persistence(tmp_path, [])
+        lockdir = tmp_path / ".snakemake" / "locks"
+
+        with running.lock():
+            assert list(lockdir.glob("*.lock"))
+            unlocker.cleanup_locks()
+            assert not lockdir.exists() or not list(lockdir.glob("*.lock"))
+            assert not running.locked
 
     def test_nolock_is_noop(self, tmp_path):
         p = _make_persistence(tmp_path, nolock=True)

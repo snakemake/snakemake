@@ -1,3 +1,4 @@
+from snakemake.runtime_dependencies import RuntimeDependencyManager
 from snakemake.settings.enums import ChangeType
 
 __author__ = "Johannes Köster"
@@ -112,6 +113,7 @@ class SnakemakeApi(ApiBase):
 
     output_settings: OutputSettings = field(default_factory=OutputSettings)
     logger_manager: LoggerManager = field(init=False)
+    from_cli: bool = False
     _workflow_api: Optional["WorkflowApi"] = field(init=False, default=None)
     _is_in_context: bool = field(init=False, default=False)
 
@@ -157,12 +159,26 @@ class SnakemakeApi(ApiBase):
         if storage_provider_settings is None:
             storage_provider_settings = {}
 
+        if not self.from_cli:
+            # this is only needed if the API is called directly, without going through the CLI
+            runtime_dep_manager = RuntimeDependencyManager(
+                deployment_settings.deployment_prefix
+            )
+            runtime_dep_manager.add_global_packages(*deployment_settings.with_pkgs)
+            runtime_dep_manager.add_workflow_packages(
+                *deployment_settings.workflow_with_pkgs
+            )
+            runtime_dep_manager.deploy_packages()
+
         self._check_is_in_context()
 
         self._check_default_storage_provider(storage_settings=storage_settings)
 
         snakefile = resolve_snakefile(snakefile)
-        self.logger_manager.setup_logfile(workdir=workdir)
+        # NOTE: the log file is deliberately not set up here. A `workdir:`
+        # directive in the Snakefile only takes effect while the Snakefile is
+        # parsed, which happens later, so it is set up in
+        # `WorkflowApi._include_snakefile()` instead.
         self._workflow_api = WorkflowApi(
             snakemake_api=self,
             snakefile=snakefile,
@@ -351,6 +367,27 @@ class WorkflowApi(ApiBase):
     _workflow_store: Optional[Workflow] = field(init=False, default=None)
     _workdir_handler: Optional[WorkdirHandler] = field(init=False)
 
+    def _include_snakefile(self, workflow, **kwargs) -> None:
+        """Parse the Snakefile and only then set up the log file.
+
+        A `workdir:` directive changes the working directory while the Snakefile
+        is parsed. Setting up the log file before that would create
+        `.snakemake/log` in the directory Snakemake was launched from, ignoring
+        the directive -- and fail outright when that directory is not writable.
+
+        Once parsing is done, the current working directory is the workflow's
+        working directory, whether it was set by `--directory` or by the
+        directive, so no explicit workdir has to be passed on.
+        """
+        try:
+            workflow.include(self.snakefile, **kwargs)
+        finally:
+            # Also set up the log file when parsing failed, so that the
+            # diagnostics buffered until now are still written somewhere. The
+            # directory is then whatever the parse reached -- possibly the
+            # launch directory, if the directive had not run yet.
+            self.snakemake_api.logger_manager.setup_logfile()
+
     def dag(
         self,
         dag_settings: Optional[DAGSettings] = None,
@@ -384,8 +421,8 @@ class WorkflowApi(ApiBase):
         """
         workflow = self._get_workflow(check_envvars=False)
         self._workflow_store = workflow
-        workflow.include(
-            self.snakefile, overwrite_default_target=True, print_compilation=False
+        self._include_snakefile(
+            workflow, overwrite_default_target=True, print_compilation=False
         )
         workflow.check()
         return workflow.lint(json=json)
@@ -409,15 +446,15 @@ class WorkflowApi(ApiBase):
     def print_compilation(self):
         """Print the pure python compilation of the workflow."""
         workflow = self._get_workflow()
-        workflow.include(self.snakefile, print_compilation=True)
+        self._include_snakefile(workflow, print_compilation=True)
 
     @property
     def _workflow(self):
         if self._workflow_store is None:
             workflow = self._get_workflow()
             self._workflow_store = workflow
-            workflow.include(
-                self.snakefile, overwrite_default_target=True, print_compilation=False
+            self._include_snakefile(
+                workflow, overwrite_default_target=True, print_compilation=False
             )
             workflow.check()
         return self._workflow_store

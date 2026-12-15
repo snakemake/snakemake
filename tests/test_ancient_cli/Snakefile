@@ -1,11 +1,16 @@
 shell.executable("bash")
 
-shell("echo '2' > 2 && echo '4' > 4 && sleep 1 && echo '1' > 1 && echo '3' > 3")
+shell(
+    "echo '2' > 2 && echo '4' > 4 && echo '6' > 6 && echo '8' > 8 && sleep 1 && "
+    "echo '1' > 1 && echo '3' > 3 && echo '5' > 5 && echo '7' > 7"
+)
 
 rule all:
     input:
         "2",
-        "4"
+        "4",
+        "6",
+        "8"
 
 rule A:
     input:
@@ -20,5 +25,22 @@ rule B:
         x="3"
     output:
         "4",
+    shell:
+        "cat {input} > {output}"
+
+# Input items that are lists, positional and named.
+rule C:
+    input:
+        ["5"]
+    output:
+        "6",
+    shell:
+        "cat {input} > {output}"
+
+rule D:
+    input:
+        y=["7"]
+    output:
+        "8",
     shell:
         "cat {input} > {output}"

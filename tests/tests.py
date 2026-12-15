@@ -3,6 +3,7 @@ __copyright__ = "Copyright 2022, Johannes Köster"
 __email__ = "johannes.koester@uni-due.de"
 __license__ = "MIT"
 
+import hashlib
 import os
 import shutil
 import sys
@@ -10,17 +11,21 @@ import subprocess as sp
 import re
 from pathlib import Path
 import tempfile
+import threading
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from snakemake.exceptions import ResourceConversionError
 from snakemake.exceptions import ResourceDuplicationError
+from snakemake.io import _IOFile
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
-from snakemake.resources import GroupResources, is_ordinary_string, Resources
+from snakemake.resources import GroupResources, is_ordinary_string, Resources, Resource
+from snakemake.scheduling.job_scheduler import JobScheduler
 from snakemake.settings.enums import RerunTrigger, PersistenceBackend
 
-from snakemake.settings.types import Batch
+from snakemake.settings.types import Batch, MaxJobsPerTimespan
 from snakemake.shell import shell
 from snakemake.exceptions import AmbiguousRuleException, WorkflowError
 
@@ -275,7 +280,7 @@ def test_ancient():
 def test_ancient_cli():
     run(
         dpath("test_ancient_cli"),
-        shellcmd="snakemake --consider-ancient A=0 B=x --cores 1",
+        shellcmd="snakemake --consider-ancient A=0 B=x C=0 D=y --cores 1",
     )
 
 
@@ -396,6 +401,46 @@ def test_params_outdated_metadata(mocker, tmp_path, backend, PersistenceClass):
     assert spy.spy_return == True
 
 
+@pytest.mark.parametrize(
+    "backend, PersistenceClass",
+    [
+        (PersistenceBackend.FILE, FilePersistence),
+        (PersistenceBackend.DB, DbPersistence),
+    ],
+)
+def test_github_issue4240(mocker, tmp_path, backend, PersistenceClass):
+    """Input checksums are computed once per job, not once per output file,
+    while every output record still carries the checksums of all eligible inputs
+    """
+    spy = mocker.spy(_IOFile, "checksum")
+    write_spy = mocker.spy(PersistenceClass, "_write_record")
+    run(
+        dpath("test_github_issue4240"),
+        persistence_backend=backend,
+        persistence_backend_db_url=(
+            f"sqlite:///{tmp_path / 'metadata.db'}"
+            if backend == PersistenceBackend.DB
+            else None
+        ),
+    )
+    # big.txt exceeds the checksum size threshold: it is still checked once,
+    # but no checksum is recorded for it
+    calls = sorted(os.path.basename(call.args[0]) for call in spy.call_args_list)
+    assert calls == ["big.txt", "in0.txt", "in1.txt", "in2.txt"]
+
+    expected = {
+        f"in{i}.txt": "sha256:"
+        + hashlib.sha256(
+            (Path(dpath("test_github_issue4240")) / f"in{i}.txt").read_bytes()
+        ).hexdigest()
+        for i in range(3)
+    }
+    records = {call.args[1]: call.args[2] for call in write_spy.call_args_list}
+    assert sorted(records) == ["big.txt", "out0.txt", "out1.txt", "out2.txt"]
+    for out in ["out0.txt", "out1.txt", "out2.txt"]:
+        assert records[out].input_checksums == expected
+
+
 def test_persistence_backend_db_run_directive_concurrency(tmp_path):
     workdir = tmp_path / "workdir"
     shutil.copytree(
@@ -431,6 +476,69 @@ def test_persistence_backend_db_run_directive_concurrency(tmp_path):
         assert (
             len(records) == 100
         ), f"Expected 100 DB records, but found {len(records)}!"
+
+
+def test_persistence_backend_db_schema_migration(tmp_path):
+    import sqlite3
+    from sqlalchemy import inspect
+    from snakemake.persistence import MetadataRecord
+    from snakemake.persistence.db import LockORM, MetadataRecordORM, SettingsORM
+
+    # tables as written by Snakemake 9.x, keep as is when the ORM classes change
+    schema_9x = """
+    CREATE TABLE snakemake_locks (
+        namespace VARCHAR NOT NULL,
+        file_path VARCHAR NOT NULL,
+        lock_type VARCHAR NOT NULL,
+        PRIMARY KEY (namespace, file_path, lock_type)
+    );
+    CREATE TABLE snakemake_metadata (
+        rule VARCHAR,
+        input JSON,
+        log JSON,
+        shellcmd VARCHAR,
+        params JSON,
+        code VARCHAR,
+        record_format_version INTEGER NOT NULL,
+        conda_env VARCHAR,
+        container_img_url VARCHAR,
+        software_stack_hash VARCHAR,
+        job_hash INTEGER,
+        starttime FLOAT,
+        endtime FLOAT,
+        incomplete BOOLEAN,
+        external_jobid VARCHAR,
+        input_checksums JSON,
+        namespace VARCHAR NOT NULL,
+        target VARCHAR NOT NULL,
+        PRIMARY KEY (namespace, target)
+    );
+    CREATE TABLE snakemake_persistence_db_settings (
+        namespace TEXT PRIMARY KEY, is_network_fs BOOLEAN
+    );
+    """
+    with sqlite3.connect(tmp_path / "metadata.db") as conn:
+        conn.executescript(schema_9x)
+        conn.execute(
+            "INSERT INTO snakemake_metadata (namespace, target, rule, "
+            "record_format_version) VALUES (?, 'old.out', 'a', 7)",
+            (str(tmp_path),),
+        )
+
+    persistence = DbPersistence(path=tmp_path)
+    inspector = inspect(persistence.engine)
+    for orm in (LockORM, MetadataRecordORM, SettingsORM):
+        columns = {col["name"] for col in inspector.get_columns(orm.__tablename__)}
+        missing = set(orm.__table__.columns.keys()) - columns
+        assert not missing, f"add {missing} to DbPersistence._migrate_schema"
+
+    assert persistence._read_record("old.out").rule == "a"
+    persistence._write_record(
+        "new.out", MetadataRecord(rule="b", software=[{"name": "c", "version": "1.0"}])
+    )
+    assert persistence._read_record("new.out").software == [
+        {"name": "c", "version": "1.0"}
+    ]
 
 
 def test_same_wildcard():
@@ -1186,6 +1294,15 @@ def test_group_jobs_resources(mocker):
         disk_mb=100000,
         disk_mib=95368,
     )
+
+
+def test_size_resource_callable_can_return_none():
+    """A size resource callable may return None, leaving the resource unset (#4364)."""
+    resource = Resource("mem_mb", lambda wildcards, attempt: None)
+
+    evaluated = resource.standardize_size().evaluate(wildcards=None, attempt=1)
+
+    assert evaluated.value is None
 
 
 @skip_on_windows
@@ -2309,6 +2426,123 @@ def test_max_jobs_per_timespan():
     run(dpath("test01"), shellcmd="snakemake --max-jobs-per-timespan 2/1s --cores 3")
 
 
+@skip_on_windows
+def test_max_jobs_per_timespan_single_timer(monkeypatch):
+    # each scheduling round used to start its own chain of reevaluation timers
+    from snakemake.scheduling import job_scheduler
+
+    lock = threading.Lock()
+    pending = max_pending = 0
+
+    class Timer(threading.Timer):
+        def __init__(self, interval, function, args=None, kwargs=None):
+            def fire(*args, **kwargs):
+                nonlocal pending
+                with lock:
+                    pending -= 1
+                function(*args, **kwargs)
+
+            super().__init__(interval, fire, args, kwargs)
+
+        def start(self):
+            nonlocal pending, max_pending
+            with lock:
+                pending += 1
+                max_pending = max(max_pending, pending)
+            super().start()
+
+    monkeypatch.setattr(job_scheduler.threading, "Timer", Timer)
+    run(
+        dpath("test_max_jobs_per_timespan_single_timer"),
+        cores=2,
+        max_jobs_per_timespan=MaxJobsPerTimespan(3, "1s"),
+    )
+    # the limit was reached, and a single wake-up was pending at a time
+    assert max_pending == 1
+
+
+@skip_on_windows
+def test_max_jobs_per_timespan_sliding_window(monkeypatch):
+    """No more than max_jobs jobs are registered within any timespan."""
+    # use the limiter's recorded times, as job starts are slightly later
+    from snakemake.scheduling.job_scheduler import JobRateLimiter
+
+    registered = []
+    limit = MaxJobsPerTimespan(3, "1s")
+    register_jobs = JobRateLimiter.register_jobs
+
+    def record_register_jobs(self, n_jobs):
+        """Register the jobs, then record the times the limiter stored for them."""
+        register_jobs(self, n_jobs)
+        if n_jobs:
+            registered.extend(list(self._jobs)[-n_jobs:])
+
+    monkeypatch.setattr(JobRateLimiter, "register_jobs", record_register_jobs)
+    run(
+        dpath("test_max_jobs_per_timespan_single_timer"),
+        cores=2,
+        max_jobs_per_timespan=limit,
+    )
+    # all twelve work jobs and the final rule are counted by the limiter
+    assert len(registered) == 13
+    # the limiter expires timestamps at the left boundary of (t - timespan, t]
+    for first, last in zip(registered, registered[limit.max_jobs :]):
+        assert first <= last - limit.timespan, (
+            f"More than {limit.max_jobs} jobs registered within {limit.timespan}s: "
+            f"{registered}"
+        )
+
+
+@skip_on_windows
+def test_max_jobs_per_timespan_wakeup(monkeypatch):
+    """Jobs held back by the limit start once the timespan is over.
+
+    They do not wait for a running job to finish (#3019).
+    """
+    from snakemake.scheduling.job_scheduler import JobScheduler
+
+    submitted, finished = [], []
+    orig_run, orig_proceed = JobScheduler.run, JobScheduler._proceed
+
+    def record_run(self, jobs, executor=None):
+        """Submit the jobs, record when, and release them after the fourth."""
+        result = orig_run(self, jobs, executor=executor)
+        submitted.extend(time.time() for job in jobs if job.rule.name == "work")
+        if len(submitted) == 4:
+            # let the jobs finish (they wait for this file in the workdir)
+            Path("released").touch()
+        return result
+
+    def record_proceed(self, job):
+        """Record when a work job finished, then proceed."""
+        if job.rule.name == "work":
+            finished.append(time.time())
+        return orig_proceed(self, job)
+
+    monkeypatch.setattr(JobScheduler, "run", record_run)
+    monkeypatch.setattr(JobScheduler, "_proceed", record_proceed)
+    run(
+        dpath("test_max_jobs_per_timespan_wakeup"),
+        cores=8,
+        # the fourth job is held back, and the final rule gets a slot even
+        # when jobs are only submitted once a running one finished
+        max_jobs_per_timespan=MaxJobsPerTimespan(3, "1s"),
+    )
+    assert len(submitted) == 4
+    assert max(submitted) < min(finished)
+
+
+@skip_on_windows
+def test_max_jobs_per_timespan_exit():
+    # a pending reevaluation timer does not keep the process alive
+    start = time.time()
+    run(
+        dpath("test_max_jobs_per_timespan_exit"),
+        shellcmd="snakemake --max-jobs-per-timespan 2/1m --cores 1",
+    )
+    assert time.time() - start < 30
+
+
 def test_touch_pipeline_with_temp_dir():
     # Issue #1028
     run(dpath("test_touch_pipeline_with_temp_dir"), forceall=True, executor="touch")
@@ -2336,6 +2570,23 @@ def test_ancient_dag():
 @skip_on_windows
 def test_checkpoint_allowed_rules():
     run(dpath("test_checkpoint_allowed_rules"), targets=["c"], cluster="./qsub")
+
+
+@skip_on_windows
+def test_checkpoint_allowed_rules_target_jobs():
+    # Emulates the job step of rule c, as executor plugins run it.
+    # Rule b would produce the missing input of c, but it is not allowed to run.
+    path = dpath("test_checkpoint_allowed_rules_target_jobs")
+    with prepare_tmpdir(path) as tmpdir:
+        run(
+            path,
+            shellcmd="snakemake --target-jobs c: --allowed-rules c --force "
+            "--cores 1 --latency-wait 0 --mode remote",
+            shouldfail=True,
+            tmpdir=tmpdir,
+            cleanup=False,
+        )
+        assert not (Path(tmpdir) / "b.txt").exists()
 
 
 @skip_on_windows
@@ -2948,6 +3199,47 @@ def test_update_flag():
     run(dpath("test_update_flag"))
 
 
+def _record_db_sizes(monkeypatch):
+    """Record the size of db.txt handed to the job selector, per rule."""
+    seen = set()
+    job_selector = JobScheduler.job_selector
+
+    def recording_job_selector(self, jobs):
+        """Select jobs and record the db.txt sizes handed to the selector."""
+        selected = job_selector(self, jobs)
+        seen.update(
+            (job.rule.name, self._input_sizes[f])
+            for job in jobs
+            if not job.is_group()
+            for f in job.input
+            if os.path.basename(f) == "db.txt"
+        )
+        return selected
+
+    monkeypatch.setattr(JobScheduler, "job_selector", recording_job_selector)
+    return seen
+
+
+@skip_on_windows  # OS agnostic
+def test_input_sizes_update_flag(monkeypatch):
+    """Input sizes cached for job prioritization are measured again
+    once a job has updated the file
+    """
+    seen = _record_db_sizes(monkeypatch)
+    run(dpath("test_input_sizes_update_flag"))
+    assert seen == {("before", 3), ("after", 6)}
+
+
+@skip_on_windows
+def test_input_sizes_update_flag_group(monkeypatch):
+    """Same as test_input_sizes_update_flag, with the file updated and consumed
+    within a group job, hence not part of the group's outputs
+    """
+    seen = _record_db_sizes(monkeypatch)
+    run(dpath("test_input_sizes_update_flag_group"), cluster="./qsub")
+    assert seen == {("before", 3), ("after", 6)}
+
+
 @skip_on_windows  # OS agnostic
 def test_list_input_changes():
     run(dpath("test01"), shellcmd="snakemake --list-input-changes", check_results=False)
@@ -2970,6 +3262,16 @@ def test_storage_cleanup_local():
 @skip_on_windows
 def test_group_temp():
     run(dpath("test_group_temp"), cluster="./qsub")
+
+
+@skip_on_windows
+def test_group_temp_notemp():
+    # --notemp has to reach the group job, which handles group-internal temp files
+    run(
+        dpath("test_group_temp_notemp"),
+        shellcmd="snakemake --executor cluster-generic "
+        "--cluster-generic-submit-cmd ./qsub --jobs 1 --notemp",
+    )
 
 
 @skip_on_windows  # OS agnostic
@@ -2995,13 +3297,54 @@ def test_pathvars_cycle():
 
 
 @skip_on_windows
-def test_pathvars_storage():
+def test_pathvars_storage(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
     run(
         dpath("test_pathvars_storage"),
         default_storage_provider="fs",
         default_storage_prefix="storage",
+        cache=["multiext_child"],
         cores=1,
     )
+    assert sorted(path.suffix for path in cache_dir.iterdir()) == [".csv", ".txt"]
+
+
+@skip_on_windows
+def test_pathvars_local_multiext_cache(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    fixture = Path(dpath("test_pathvars_storage"))
+    shutil.copy(fixture / "Snakefile", workdir)
+    shutil.copy(fixture / "storage/input.txt", workdir)
+
+    def run_child():
+        run(
+            workdir,
+            no_tmpdir=True,
+            cleanup=False,
+            check_results=False,
+            targets={"child/result.txt", "child/result.csv"},
+            cache=["multiext_child"],
+        )
+
+    run_child()
+    assert sorted(entry.suffix for entry in cache_dir.iterdir()) == [".csv", ".txt"]
+    for suffix, content in [(".txt", "test\n"), (".csv", "csv\n")]:
+        output = workdir / "child" / f"result{suffix}"
+        assert output.read_text() == content
+        output.unlink()
+
+    # Distinct cached contents prove the second run fetched both files.
+    for entry in cache_dir.iterdir():
+        entry.write_text(entry.suffix)
+    run_child()
+    for suffix in (".txt", ".csv"):
+        assert (workdir / "child" / f"result{suffix}").read_text() == suffix
 
 
 @skip_on_windows  # OS agnostic
@@ -3394,7 +3737,13 @@ def test_github_issue3687():
     target_file = Path(tmpdir) / "dir2/Done"  # type: ignore[arg-type]
     shell("rm -rf {tmpdir}/.snakemake/metadata")
     shell("cp -r {tmpdir}/dir1/D {tmpdir}/")
-    target_file.touch()
+    # Date the output and the new link target in the past, such that the link
+    # created below, and not its target, is newer than the output, whatever the
+    # resolution of the file system timestamps.
+    new_target = Path(tmpdir) / "D"  # type: ignore[arg-type]
+    past = time.time() - 60
+    for path in (target_file, new_target, *new_target.iterdir()):
+        os.utime(path, (past, past))
     timestamp = target_file.stat().st_mtime
     shell("ln -sf ../D {tmpdir}/dir2/")
     run(dpath("test_github_issue3687"), tmpdir=tmpdir, cleanup=False)
@@ -3689,6 +4038,34 @@ def test_github_issue_4039_runtime_no_override():
 
 
 @skip_on_windows
+@connected
+def test_github_issue4376():
+    """Test report generation after workflow including a defined software env (conda).
+    Test for https://github.com/snakemake/snakemake/issues/4376"""
+    run(
+        dpath("test_github_issue4376"),
+        report="report.html",
+        report_after_run=True,
+        check_md5=False,
+        deployment_method={"conda"},
+    )
+
+
+def test_github_issue4166():
+    # Rule B has ancient(rules.A.output) as input, rule C has rules.A.output.
+    # After input_A.txt changes, A and C have to rerun, B does not.
+    path = dpath("test_github_issue4166")
+    tmpdir = run(path, targets=["output_C.txt"], check_results=False, cleanup=False)
+    # Date the outputs in the past, such that the changed input is newer than
+    # them, whatever the resolution of the file system timestamps.
+    past = time.time() - 60
+    for f in ("output_A.txt", "output_B.txt", "output_C.txt"):
+        os.utime(tmpdir / f, (past, past))
+    (tmpdir / "input_A.txt").write_text("2\n")
+    run(path, targets=["output_C.txt"], tmpdir=tmpdir)
+
+
+@skip_on_windows
 def test_delete_temp_fs():
     outdir = run(
         dpath("test_delete_temp_fs"),
@@ -3700,3 +4077,54 @@ def test_delete_temp_fs():
         temp_file
     ), "temp file was not removed in main working directory"
     shutil.rmtree(outdir)
+
+
+def test_workdir_directive_logfile_placement():
+    # check that a workdir: directive controls where .snakemake/log is created,
+    # see https://github.com/snakemake/snakemake/issues/4188
+    path = dpath("test_workdir_directive_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        # shellcmd, because the directive is only exercised when no workdir is
+        # passed explicitly, as --directory would.
+        run(
+            path,
+            shellcmd="snakemake --cores 1",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists(), "the directive did not take effect"
+        assert list(
+            (workdir / ".snakemake" / "log").glob("*.snakemake.log")
+        ), "no log file in the workflow working directory"
+        assert not (
+            Path(tmpdir) / ".snakemake" / "log"
+        ).exists(), "log file was created in the launch directory"
+
+
+def test_directory_flag_logfile_placement():
+    # check that --directory keeps controlling where .snakemake/log is created
+    path = dpath("test_directory_flag_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        run(
+            path,
+            shellcmd="snakemake --cores 1 --directory workdir",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists()
+        assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+        assert not (Path(tmpdir) / ".snakemake" / "log").exists()
+
+
+def test_module_hook_logfile():
+    # check that a module's hook receives the log file and not an empty list:
+    # the hooks are registered while the Snakefile is parsed, before the log
+    # file is set up
+    path = dpath("test_module_hook_logfile")
+    with prepare_tmpdir(path) as tmpdir:
+        run(path, cleanup=False, tmpdir=tmpdir)
+        hook_log = Path(tmpdir) / "hook_log.txt"
+        assert hook_log.exists(), "the module onsuccess hook did not run"
+        assert hook_log.read_text().strip().endswith(".snakemake.log")
