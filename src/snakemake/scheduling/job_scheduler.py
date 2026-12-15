@@ -261,7 +261,7 @@ class JobScheduler(JobSchedulerExecutorInterface):
 
                     if executor_error or not running:
                         logger.info("Shutting down, this might take some time.")
-                        self._executor.shutdown()
+                        self._shutdown_executors(wait_local=not running)
                         if not user_kill:
                             logger.error(_ERROR_MSG_FINAL)
                         return False
@@ -276,7 +276,7 @@ class JobScheduler(JobSchedulerExecutorInterface):
                     )
                     and not self.workflow.dag.has_unfinished_queue_input_jobs()
                 ):
-                    self._executor.shutdown()
+                    self._shutdown_executors()
                     if errors:
                         logger.error(_ERROR_MSG_FINAL)
                     # we still have unfinished jobs. this is not good. direct
@@ -414,13 +414,32 @@ class JobScheduler(JobSchedulerExecutorInterface):
             logger.info(
                 "Terminating processes on user request, this might take some time."
             )
-            self._executor.cancel()
+            self._cancel_executors()
             return False
         except Exception as e:
             # Other exceptions should cause the executor to cancel the jobs
             # as well, so that no unmanaged jobs remain.
-            self._executor.cancel()
+            self._cancel_executors()
             raise e
+
+    def _shutdown_executors(self, wait_local: bool = True) -> None:
+        """Shut down the primary executor and any separate local executor."""
+        try:
+            self._executor.shutdown()
+        finally:
+            if self._local_executor is not None:
+                if wait_local:
+                    self._local_executor.shutdown()
+                else:
+                    self._local_executor.cancel()
+
+    def _cancel_executors(self) -> None:
+        """Cancel the primary executor and any separate local executor."""
+        try:
+            self._executor.cancel()
+        finally:
+            if self._local_executor is not None:
+                self._local_executor.cancel()
 
     def _schedule_reevalutation(self, reason: str, delay: float) -> None:
         """Wake up the scheduler after the given delay.

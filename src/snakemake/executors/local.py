@@ -79,6 +79,7 @@ class Executor(RealExecutor):
         workers = cores + 5 if cores is not None else 5
         self.workers = workers
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.workers)
+        self._cancelled = False
 
     def get_exec_mode(self):
         return ExecMode.SUBPROCESS
@@ -185,24 +186,46 @@ class Executor(RealExecutor):
         # we only have to consider pipe or service groups because in local running mode,
         # these are the only groups that will occur
 
-        service_futures = [self.run_single_job(j) for j in job if j.is_service]
-        normal_futures = [self.run_single_job(j) for j in job if not j.is_service]
+        service_futures = []
+        normal_futures = []
 
-        while normal_futures:
-            for f in list(normal_futures):
-                if f.done():
-                    logger.debug("Job inside group is finished.")
-                    ex = f.exception()
-                    if ex is not None:
-                        logger.debug(f"Job inside group failed with exception {ex}.")
-                        # kill all shell commands of the other group jobs
-                        # there can be only shell commands because the
-                        # run directive is not allowed for pipe jobs
-                        for j in job:
-                            shell.kill(j.jobid)
-                        raise ex
-                    normal_futures.remove(f)
-            time.sleep(1)
+        def _cleanup_group(terminate_services: bool) -> None:
+            for f in chain(normal_futures, service_futures):
+                f.cancel()
+            for j in job:
+                if terminate_services and j.is_service:
+                    shell.terminate(j.jobid)
+                else:
+                    shell.kill(j.jobid)
+
+        try:
+            if self._cancelled:
+                raise concurrent.futures.CancelledError()
+            service_futures = [self.run_single_job(j) for j in job if j.is_service]
+            if self._cancelled:
+                raise concurrent.futures.CancelledError()
+            normal_futures = [self.run_single_job(j) for j in job if not j.is_service]
+
+            while normal_futures:
+                for f in list(normal_futures):
+                    if f.done():
+                        logger.debug("Job inside group is finished.")
+                        ex = f.exception()
+                        if ex is not None:
+                            logger.debug(
+                                f"Job inside group failed with exception {ex}."
+                            )
+                            raise ex
+                        normal_futures.remove(f)
+                time.sleep(1)
+        except Exception as ex:
+            cancelled = isinstance(ex, concurrent.futures.CancelledError) or (
+                isinstance(ex, RuntimeError) and self._cancelled
+            )
+            _cleanup_group(terminate_services=cancelled)
+            if cancelled and not isinstance(ex, concurrent.futures.CancelledError):
+                raise concurrent.futures.CancelledError() from ex
+            raise
 
         if service_futures:
             # terminate all service jobs since all consumers are done
@@ -226,32 +249,34 @@ class Executor(RealExecutor):
             raise SpawnedJobError()
 
     def cached_or_run(self, job: SingleJobExecutorInterface, run_func, *args):
-        self.workflow.async_run(self.acached_or_run(job, run_func, *args))
-
-    async def acached_or_run(self, job: SingleJobExecutorInterface, run_func, *args):
         """
         Either retrieve result from cache, or run job with given function.
         """
+        if self._cancelled:
+            raise concurrent.futures.CancelledError()
         cache = (
             self.workflow.workflow_settings.cache is not None
             and job.rule.cache
             and job.rule.cache.output
         )
-        try:
-            if cache:
-                await job.rule.cache.fetch(job)
-                return
-        except CacheMissException:
-            pass
-        run_func(*args)
         if cache:
-            await job.rule.cache.store(job)
+            try:
+                self.workflow.async_run(job.rule.cache.fetch(job))
+                return
+            except CacheMissException:
+                pass
+        if self._cancelled:
+            raise concurrent.futures.CancelledError()
+        run_func(*args)
+        if cache and not self._cancelled:
+            self.workflow.async_run(job.rule.cache.store(job))
 
     def shutdown(self):
         self.pool.shutdown()
 
     def cancel(self):
-        self.pool.shutdown()
+        self._cancelled = True
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
     def _callback(self, job_info: SubmittedJobInfo, future):
         try:
@@ -259,6 +284,9 @@ class Executor(RealExecutor):
             if ex is not None:
                 raise ex
             self.report_job_success(job_info)
+        except concurrent.futures.CancelledError:
+            # Future was cancelled during executor cancellation.
+            return
         except _ProcessPoolExceptions:
             self.handle_job_error(job_info.job)
             # no error callback, just silently ignore the interrupt as the main scheduler is also killed
