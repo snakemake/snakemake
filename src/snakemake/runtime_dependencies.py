@@ -289,8 +289,14 @@ class RuntimeDependencyManager:
         `uv pip list --prefix <prefix>`.
         """
 
-        def entry_to_req(entry: Dict[str, str]) -> Requirement:
-            extras = "'".join(entry.get("extras", []))
+        def entry_to_req(entry: Dict[str, str]) -> Requirement | None:
+            if entry["name"] == "snakemake":
+                # We can skip snakemake, only its dependencies matter.
+                # This allows us to easily use dev versions of snakemake,
+                # that would otherwise cause issues when solving with uv
+                # because they are not available on PyPI.
+                return None
+            extras = ",".join(entry.get("extras", []))
             if extras:
                 extras = f"[{extras}]"
             if editable_location := entry.get("editable_project_location"):
@@ -299,9 +305,9 @@ class RuntimeDependencyManager:
                 )
             return Requirement(f"{entry['name']}{extras}=={entry['version']}")
 
-        return map(
-            entry_to_req,
-            json.loads(
+        return (
+            req
+            for entry in json.loads(
                 sp.run(
                     [
                         self.uv_exec,
@@ -315,7 +321,8 @@ class RuntimeDependencyManager:
                     check=True,
                     capture_output=True,
                 ).stdout
-            ),
+            )
+            if (req := entry_to_req(entry)) is not None
         )
 
     def get_packages_in_current_env(self) -> Iterable[Requirement]:
