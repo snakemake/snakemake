@@ -3114,7 +3114,11 @@ def test_issue2574():
 @pytest.mark.parametrize(
     "snakefile, message, line",
     [
-        ("Snakefile.keyword", "Unexpected keyword outptu", 15), # codespell:ignore outptu
+        (
+            "Snakefile.keyword",
+            "Unexpected keyword outptu",
+            15,
+        ),  # codespell:ignore outptu
         ("Snakefile.string", "unterminated string literal", 8),
     ],
 )
