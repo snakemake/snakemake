@@ -2717,12 +2717,16 @@ def test_incomplete_params():
         ("Snakefile_ensure", ""),
     ],
 )
-def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
+@pytest.mark.parametrize("backend", [PersistenceBackend.FILE, PersistenceBackend.DB])
+def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content, backend):
     """Outputs kept by --keep-incomplete must stay marked as incomplete.
 
     Rule a fails and leaves a partial a.txt behind, which --keep-incomplete
     keeps. If the job's incomplete markers are removed anyway, the next run
     treats a.txt as complete and silently builds b.txt from the partial file.
+
+    The DB backend stores the incomplete marker in the metadata row of the
+    output, so deleting that row must not remove the marker as well.
     """
     path = dpath("test_keep_incomplete")
 
@@ -2730,7 +2734,10 @@ def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
     tmpdir = run(
         path,
         snakefile=snakefile,
-        shellcmd=f"snakemake -c1 -s {snakefile} --keep-incomplete",
+        shellcmd=(
+            f"snakemake -c1 -s {snakefile} --keep-incomplete "
+            f"--persistence-backend {backend.item_to_choice()}"
+        ),
         shouldfail=True,
         cleanup=False,
     )
@@ -2743,13 +2750,20 @@ def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content):
         path,
         snakefile=snakefile,
         tmpdir=tmpdir,
+        persistence_backend=backend,
         shouldfail=IncompleteFilesException,
         cleanup=False,
     )
     assert not (tmpdir / "b.txt").exists()
 
     # third run: --rerun-incomplete regenerates a.txt before b.txt uses it
-    run(path, snakefile=snakefile, tmpdir=tmpdir, force_incomplete=True)
+    run(
+        path,
+        snakefile=snakefile,
+        tmpdir=tmpdir,
+        persistence_backend=backend,
+        force_incomplete=True,
+    )
 
 
 @skip_on_windows  # the workflow uses shell commands
