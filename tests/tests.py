@@ -3116,9 +3116,9 @@ def test_issue2574():
     [
         (
             "Snakefile.keyword",
-            "Unexpected keyword outptu",
+            "Unexpected keyword outptu",  # codespell:ignore outptu
             15,
-        ),  # codespell:ignore outptu
+        ),
         ("Snakefile.string", "unterminated string literal", 8),
     ],
 )
