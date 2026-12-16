@@ -1,8 +1,10 @@
 import asyncio
 import os
 import stat
+import sys
 import threading
 from collections import Counter, namedtuple
+from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ import snakemake.common.misc as common
 from snakemake.common.misc import is_local_file
 from snakemake.pathvars import Pathvars
 from snakemake.ioutils import subpath
+from snakemake.ioutils.branch import branch, is_pandas_numpy_na
 from snakemake.iocontainers import InputFiles, ParamStore, Wildcards
 from snakemake.dag import DAG
 from snakemake.io import IOCache, _IOFile
@@ -55,6 +58,53 @@ def test_subpath():
     assert subpath("results/foo/test.txt", ancestor=1) == "results/foo"
     assert subpath("results/foo/test.txt", ancestor=2) == "results"
     assert subpath("results/foo/test.txt", ancestor=3) == "."
+
+
+def test_branch_with_numpy_without_pandas(monkeypatch):
+    np = pytest.importorskip("numpy")
+    monkeypatch.delitem(sys.modules, "pandas", raising=False)
+
+    assert branch("sample", cases={"sample": "result.txt"}) == "result.txt"
+    for value in (
+        "sample",
+        b"sample",
+        np.str_("sample"),
+        Decimal("NaN"),
+        np.void(b"x"),
+        [1],
+        None,
+    ):
+        assert not is_pandas_numpy_na(value)
+    for value in (
+        float("nan"),
+        np.float64("nan"),
+        np.datetime64("NaT", "s"),
+        np.timedelta64("NaT", "s"),
+    ):
+        assert is_pandas_numpy_na(value)
+    assert not is_pandas_numpy_na(1)
+
+
+@pytest.mark.parametrize("key", [False, 0, "", None])
+def test_branch_cases_preserves_falsey_keys(key):
+    assert branch(key, cases={key: "found"}) == "found"
+    assert branch(lambda wildcards: key, cases={key: "found"})(Wildcards()) == "found"
+    assert branch(key, cases={}, otherwise="fallback") == "fallback"
+    with pytest.raises(KeyError, match="not found"):
+        branch(key, cases={})
+
+
+def test_branch_defers_callable_case_values():
+    wildcards = Wildcards(fromdict={"sample": "example"})
+    result = branch("selected", cases={"selected": lambda wc: f"{wc.sample}.txt"})
+    assert callable(result)
+    assert result(wildcards) == "example.txt"
+
+    result = branch(
+        "selected", cases={"selected": "found", "other": lambda wc: wc.sample}
+    )
+    assert callable(result)
+    assert result(wildcards) == "found"
 
 
 def test_is_local_file_detects_local_paths():
