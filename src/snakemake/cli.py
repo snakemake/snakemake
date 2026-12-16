@@ -1986,7 +1986,7 @@ def parse_args(argv):
             )
 
     profiles = []
-    if pre_args.profile or workflow_profile:
+    if pre_args.mode == ExecMode.DEFAULT and (pre_args.profile or workflow_profile):
         # Reparse args while inferring config file from profile.
         # But only do this if the user has invoked Snakemake (ExecMode.DEFAULT)
         if pre_args.profile:
@@ -2010,14 +2010,15 @@ def parse_args(argv):
                 file=sys.stderr,
             )
 
-    # handle runtime dependencies (reparse args to include profiles)
     if profiles:
+        # reparse args to include profiles
         with handle_cli_help_and_parser_errors():
             pre_args, _ = get_argument_parser(
                 profiles=profiles,
                 mode=ArgparserMode.PRE,
             ).parse_known_args(argv)
 
+    # handle runtime dependencies
     deploy_runtime_dependencies = (pre_args.mode != ExecMode.SUBPROCESS) and (
         pre_args.with_pkgs or pre_args.workflow_with_pkgs
     )
@@ -2034,7 +2035,7 @@ def parse_args(argv):
 
     # parse full args
     parser = get_argument_parser(
-        profiles=profiles if pre_args.mode == ExecMode.DEFAULT else None,
+        profiles=profiles,
         mode=ArgparserMode.FULL,
         recollect_plugins=deploy_runtime_dependencies,
     )
