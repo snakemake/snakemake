@@ -1253,10 +1253,6 @@ class Job(
                 )
 
         except Exception as e:
-            # Delete the metadata records in case of any exception above, but
-            # do not remove the incomplete markers: the outputs may still
-            # exist and be partial.
-            self.dag.workflow.persistence.cleanup(self, remove_incomplete_marker=False)
             raise e
 
         keep_incomplete = self.dag.workflow.execution_settings.keep_incomplete

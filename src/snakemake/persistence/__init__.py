@@ -380,13 +380,11 @@ class PersistenceBase(
     def cleanup_metadata(
         self,
         target: Any,
-        remove_incomplete_marker: bool = True,
         remove_record: bool = True,
     ) -> bool:
         self._clear_cache()
         key = self._get_key(target)
-        if remove_incomplete_marker:
-            self._unmark_incomplete(key)
+        self._unmark_incomplete(key)
         if remove_record:
             return self._delete_record(key)
         return False
@@ -539,9 +537,9 @@ class PersistenceBase(
     def deactivate_cache(self) -> None:
         self._clear_cache()
 
-    def cleanup(self, job: Any, remove_incomplete_marker: bool = True) -> None:
+    def cleanup(self, job: Any) -> None:
         for f in job.output:
-            self.cleanup_metadata(f, remove_incomplete_marker=remove_incomplete_marker)
+            self.cleanup_metadata(f)
 
     def has_metadata(self, job: Any) -> bool:
         return all(self.metadata(path) is not None for path in job.output)
