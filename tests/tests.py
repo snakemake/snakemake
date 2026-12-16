@@ -2182,6 +2182,37 @@ def test_generate_unit_tests():
     )
 
 
+@skip_on_windows
+def test_github_issue4410():
+    # a job whose outputs are missing must be skipped instead of crashing
+    tmpdir = run(
+        dpath("test_github_issue4410"),
+        shellcmd="snakemake --generate-unit-tests",
+        check_results=False,
+        cleanup=False,
+    )
+    try:
+        assert not (Path(tmpdir) / ".tests/unit/test_a.py").exists()
+        assert (Path(tmpdir) / ".tests/unit/test_b.py").exists()
+    finally:
+        shutil.rmtree(tmpdir)
+
+
+@skip_on_windows
+def test_github_issue4408():
+    # values given with --config must be passed on to the generated tests
+    tmpdir = run(
+        dpath("test_github_issue4408"),
+        shellcmd="snakemake --config source=chosen.txt --generate-unit-tests",
+        check_results=False,
+        cleanup=False,
+    )
+    try:
+        sp.check_call(["pytest", ".tests/unit", "-vs"], cwd=tmpdir)
+    finally:
+        shutil.rmtree(tmpdir)
+
+
 def test_paramspace():
     run(dpath("test_paramspace"))
 
@@ -2654,6 +2685,14 @@ def test_groupid_expand_cluster():
 @skip_on_windows
 def test_service_jobs():
     run(dpath("test_service_jobs"), check_md5=False)
+
+
+@skip_on_windows
+def test_group_service_wildcards():
+    # Regression test for issue #4329: a group-local service job whose
+    # consumers carry wildcards must not be picked for the group id, since
+    # its uuid itself depends on the groupid wildcard.
+    run(dpath("test_group_service_wildcards"), cluster="./qsub", check_md5=False)
 
 
 def test_incomplete_params():
