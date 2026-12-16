@@ -1172,88 +1172,84 @@ class Job(
             SharedFSUsage.STORAGE_LOCAL_COPIES
             in self.dag.workflow.storage_settings.shared_fs_usage
         )
-        try:
+        if (
+            self.dag.workflow.exec_mode == ExecMode.SUBPROCESS
+            or shared_input_output
+            or (self.dag.workflow.remote_exec and not shared_input_output)
+            or self.is_local
+        ):
+            for f in self.output:
+                if is_flagged(f, "update"):
+                    if error:
+                        if self.dag.workflow.persistence.restore_output(Path(f)):
+                            logger.warning(
+                                f"Restored previous version of {fmt_iofile(f)} "
+                                "(updating job failed)."
+                            )
+                            # The output was successfully restored from the backup.
+                            # Thus, we should not clean it up, it is not corrupted,
+                            # and it is no longer incomplete. Its metadata record
+                            # still describes the restored version, so keep it.
+                            skip_cleanup_outputs.add(f)
+                            self.dag.workflow.persistence.cleanup_metadata(
+                                f, remove_record=False
+                            )
+                    else:
+                        self.dag.workflow.persistence.cleanup_backup(Path(f))
+            if not error and handle_touch:
+                self.dag.handle_touch(self)
+            if handle_log:
+                await self.dag.handle_log(self)
+            if not error:
+                await self.dag.check_and_touch_output(
+                    self,
+                    wait=self.dag.workflow.execution_settings.latency_wait,
+                    ignore_missing_output=ignore_missing_output,
+                    # storage not yet handled, just require the local files
+                    wait_for_local=True,
+                    check_output_mtime=check_output_mtime,
+                )
+
+            keep_shadow_dir = (
+                error and self.dag.workflow.execution_settings.keep_incomplete
+            )
+            kept_directory = self.dag.unshadow_output(
+                self, only_log=error, keep_shadow_dir=keep_shadow_dir
+            )
+            if kept_directory:
+                logger.error(
+                    f"Keeping shadow directory: {kept_directory}.\n"
+                    + "Run snakemake with --cleanup-shadow to clean up shadow directories."
+                )
+
             if (
-                self.dag.workflow.exec_mode == ExecMode.SUBPROCESS
-                or shared_input_output
-                or (self.dag.workflow.remote_exec and not shared_input_output)
-                or self.is_local
+                not error
+                and self.rule.is_template_engine
+                and not is_flagged(self.output[0], "temp")
             ):
-                for f in self.output:
-                    if is_flagged(f, "update"):
-                        if error:
-                            if self.dag.workflow.persistence.restore_output(Path(f)):
-                                logger.warning(
-                                    f"Restored previous version of {fmt_iofile(f)} "
-                                    "(updating job failed)."
-                                )
-                                # The output was successfully restored from the backup.
-                                # Thus, we should not clean it up, it is not corrupted,
-                                # and it is no longer incomplete. Its metadata record
-                                # still describes the restored version, so keep it.
-                                skip_cleanup_outputs.add(f)
-                                self.dag.workflow.persistence.cleanup_metadata(
-                                    f, remove_record=False
-                                )
-                        else:
-                            self.dag.workflow.persistence.cleanup_backup(Path(f))
-                if not error and handle_touch:
-                    self.dag.handle_touch(self)
-                if handle_log:
-                    await self.dag.handle_log(self)
-                if not error:
-                    await self.dag.check_and_touch_output(
-                        self,
-                        wait=self.dag.workflow.execution_settings.latency_wait,
-                        ignore_missing_output=ignore_missing_output,
-                        # storage not yet handled, just require the local files
-                        wait_for_local=True,
-                        check_output_mtime=check_output_mtime,
-                    )
+                # TODO also check if consumers are executed on the same node
+                check_template_output(self)
 
-                keep_shadow_dir = (
-                    error and self.dag.workflow.execution_settings.keep_incomplete
-                )
-                kept_directory = self.dag.unshadow_output(
-                    self, only_log=error, keep_shadow_dir=keep_shadow_dir
-                )
-                if kept_directory:
-                    logger.error(
-                        f"Keeping shadow directory: {kept_directory}.\n"
-                        + "Run snakemake with --cleanup-shadow to clean up shadow directories."
-                    )
-
-                if (
-                    not error
-                    and self.rule.is_template_engine
-                    and not is_flagged(self.output[0], "temp")
-                ):
-                    # TODO also check if consumers are executed on the same node
-                    check_template_output(self)
-
-                await self.dag.handle_storage(
-                    self, store_in_storage=store_in_storage, store_only_log=error
-                )
-                if not error:
-                    self.dag.handle_protected(self)
-            elif (
-                not shared_input_output
-                and not wait_for_local
-                and not error
-                and not ignore_missing_output
-            ):
-                expanded_output = list(self.output)
-                if self.benchmark:
-                    expanded_output.append(self.benchmark)
-                await wait_for_files(
-                    expanded_output,
-                    wait_for_local=False,
-                    latency_wait=self.dag.workflow.execution_settings.latency_wait,
-                    ignore_pipe_or_service=True,
-                )
-
-        except Exception as e:
-            raise e
+            await self.dag.handle_storage(
+                self, store_in_storage=store_in_storage, store_only_log=error
+            )
+            if not error:
+                self.dag.handle_protected(self)
+        elif (
+            not shared_input_output
+            and not wait_for_local
+            and not error
+            and not ignore_missing_output
+        ):
+            expanded_output = list(self.output)
+            if self.benchmark:
+                expanded_output.append(self.benchmark)
+            await wait_for_files(
+                expanded_output,
+                wait_for_local=False,
+                latency_wait=self.dag.workflow.execution_settings.latency_wait,
+                ignore_pipe_or_service=True,
+            )
 
         keep_incomplete = self.dag.workflow.execution_settings.keep_incomplete
         if error and not keep_incomplete:
