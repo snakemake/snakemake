@@ -80,5 +80,6 @@ def is_pandas_numpy_na(value):
         return is_scalar(value) and isna(value)
     elif "numpy" in sys.modules:
         import numpy as np
+
         return np.isscalar(value) and np.isnan(value)
     return False
