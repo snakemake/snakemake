@@ -35,7 +35,7 @@ none_df = pd.DataFrame(
 for s in none_df["sample"]:
     assert (
         branch(
-            lookup(query=f"sample == {s}", within=none_df, cols="val"),
+            lookup(query=f"sample == {s}", within=none_df, cols="val", scalar=True),
             then="foo",
             otherwise="bar"
         )

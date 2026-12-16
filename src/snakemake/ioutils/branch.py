@@ -28,7 +28,7 @@ def branch(
     """
 
     def convert_none(value):
-        if is_pandas_na(value):
+        if is_pandas_numpy_na(value):
             return []
         return value or []
 
@@ -72,10 +72,13 @@ def branch(
         return do_branch(None)
 
 
-def is_pandas_na(value):
+def is_pandas_numpy_na(value):
     if "pandas" in sys.modules:
         from pandas import isna
         from pandas.api.types import is_scalar
 
-        return isna(value) and is_scalar(value)
+        return is_scalar(value) and isna(value)
+    elif "numpy" in sys.modules:
+        import numpy as np
+        return np.isscalar(value) and np.isnan(value)
     return False
