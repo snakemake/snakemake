@@ -1331,6 +1331,10 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         self.groupid = id
         self._jobs = jobs
         self.global_resources = global_resources
+        self._attempt = self.dag.workflow.execution_settings.attempt
+        self._init_lazy_attributes()
+
+    def _init_lazy_attributes(self):
         self._toposorted = None
         self._resources = None
         self._scheduler_resources = None
@@ -1338,7 +1342,6 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         self._output = None
         self._log = None
         self._all_products = None
-        self._attempt = self.dag.workflow.execution_settings.attempt
         self._jobid = None
 
     @property
@@ -1356,6 +1359,7 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
     @jobs.setter
     def jobs(self, new_jobs):
         self._jobs = new_jobs
+        self._init_lazy_attributes()
 
     @property
     def is_containerized(self):
