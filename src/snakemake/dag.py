@@ -456,7 +456,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                 for f in chain(job.output, benchmark):
                                     if await tostore(f):
                                         tg.create_task(f.store_in_storage())
-                                    elif f.is_storage:
+                                    elif f.is_storage and await f.exists_storage():
                                         logger.info(
                                             f"Removing stale output {f.storage_object.print_query} from storage."
                                         )
@@ -466,7 +466,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                             for f in job.log:
                                 if await tostore(f):
                                     tg.create_task(f.store_in_storage())
-                                elif f.is_storage:
+                                elif f.is_storage and await f.exists_storage():
                                     logger.info(
                                         f"Removing stale log {f.storage_object.print_query} from storage."
                                     )
