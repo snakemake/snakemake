@@ -177,6 +177,9 @@ def test_store_storage_outputs_skips_special_outputs(mock_dag, file_flag):
         async def store_in_storage(self):
             self.stored = True
 
+        async def exists_in_storage(self):
+            return False
+
     special = StorageFile("special")
     special.flags[file_flag] = True
     output = StorageFile("output")
