@@ -454,14 +454,17 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
 
                             if self.finished(job):
                                 for f in chain(job.output, benchmark):
-                                    logger.debug(
-                                        f"Checking if file {f} should be stored in storage: {await tostore(f), is_excluded_from_storage(f)}"
-                                    )
                                     if await tostore(f):
                                         tg.create_task(f.store_in_storage())
+                                    elif f.is_storage:
+                                        logger.info(f"Removing stale output {f.storage_object.print_query} from storage.")
+                                        tg.create_task(f.storage_object.managed_remove())
                             for f in job.log:
                                 if await tostore(f):
                                     tg.create_task(f.store_in_storage())
+                                elif f.is_storage:
+                                    logger.info(f"Removing stale log {f.storage_object.print_query} from storage.")
+                                    tg.create_task(f.storage_object.managed_remove())
             except ExceptionGroup as e:
                 raise WorkflowError("Failed to store output in storage.", e)
 
