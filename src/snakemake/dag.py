@@ -445,6 +445,9 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                             async def tostore(f):
                                 return (
                                     f.is_storage
+                                    and not is_flagged(f, "pipe")
+                                    and not is_flagged(f, "service")
+                                    and not is_flagged(f, "nodelocal")
                                     and f
                                     not in self.workflow.storage_settings.unneeded_temp_files
                                     and await f.exists_local()

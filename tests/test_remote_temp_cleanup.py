@@ -1,3 +1,4 @@
+import asyncio
 from collections import defaultdict
 from unittest.mock import MagicMock
 
@@ -6,7 +7,7 @@ import pytest
 # Import api first to resolve the dag <-> workflow circular import.
 import snakemake.api  # noqa: F401
 from snakemake.dag import DAG
-from snakemake.io import flag
+from snakemake.io import AnnotatedString, flag
 
 
 def _make_tempfile(name):
@@ -160,3 +161,36 @@ def test_handle_temp_yields_output_iofile_with_temp_flag(mock_dag):
     # The yielded file must be the OUTPUT object (has temp flag)
     assert results[0] is output_file
     assert results[0].flags.get("temp") is True
+
+
+@pytest.mark.parametrize("file_flag", ["pipe", "service", "nodelocal"])
+def test_store_storage_outputs_skips_special_outputs(mock_dag, file_flag):
+    class StorageFile(AnnotatedString):
+        def __init__(self, name):
+            super().__init__(name)
+            self.is_storage = True
+            self.stored = False
+
+        async def exists_local(self):
+            return True
+
+        async def store_in_storage(self):
+            self.stored = True
+
+    special = StorageFile("special")
+    special.flags[file_flag] = True
+    output = StorageFile("output")
+    log = StorageFile("log")
+    job = MagicMock()
+    job.output = [special, output]
+    job.benchmark = None
+    job.log = [log]
+    mock_dag.needrun_jobs = lambda exclude_finished: [job]
+    mock_dag.toposorted = lambda jobs: [jobs]
+    mock_dag.finished = lambda job: True
+
+    asyncio.run(mock_dag.store_storage_outputs())
+
+    assert not special.stored
+    assert output.stored
+    assert log.stored
