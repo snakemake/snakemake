@@ -1,13 +1,15 @@
 import asyncio
 from collections import defaultdict
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from snakemake_interface_executor_plugins.settings import ExecMode
 
 # Import api first to resolve the dag <-> workflow circular import.
 import snakemake.api  # noqa: F401
 from snakemake.dag import DAG
 from snakemake.io import AnnotatedString, flag
+from snakemake.scheduling.job_scheduler import JobScheduler
 
 
 def _make_tempfile(name):
@@ -197,3 +199,139 @@ def test_store_storage_outputs_skips_special_outputs(mock_dag, file_flag):
     assert not special.stored
     assert output.stored
     assert log.stored
+
+
+def _make_scheduler(mode):
+    scheduler = object.__new__(JobScheduler)
+    scheduler.workflow = MagicMock()
+    scheduler.workflow.exec_mode = mode
+    scheduler.workflow.dryrun = False
+    scheduler.workflow.remote_execution_settings.immediate_submit = False
+    scheduler.workflow.async_run.side_effect = asyncio.run
+    scheduler.workflow.dag.finish = AsyncMock()
+    scheduler.touch = False
+    scheduler.handle_job_success = False
+    scheduler.update_resources = False
+    scheduler.print_progress = False
+    scheduler.update_checkpoint_dependencies = False
+    scheduler._input_sizes = {}
+    scheduler.running = set()
+    scheduler.failed = set()
+    scheduler._free_resources = MagicMock()
+    scheduler.get_executor = MagicMock()
+    return scheduler
+
+
+@pytest.mark.parametrize(
+    "mode,is_local,expected",
+    [
+        (ExecMode.DEFAULT, True, True),
+        (ExecMode.DEFAULT, False, False),
+        (ExecMode.REMOTE, True, False),
+        (ExecMode.SUBPROCESS, True, False),
+    ],
+)
+@pytest.mark.parametrize("outcome", ["success", "execution_error", "postprocess_error"])
+def test_scheduler_stores_only_local_main_process_jobs(
+    mode, is_local, expected, outcome
+):
+    scheduler = _make_scheduler(mode)
+
+    job = MagicMock()
+    job.is_local = is_local
+    job.is_group.return_value = False
+    job.output = []
+    job.restart_times = 0
+    job.attempt = 1
+    job.postprocess = AsyncMock()
+    scheduler.running.add(job)
+    scheduler._tofinish = [job]
+
+    if outcome == "execution_error":
+        scheduler._handle_error(job)
+        call = job.postprocess.await_args
+    else:
+        if outcome == "postprocess_error":
+            from snakemake.exceptions import WorkflowError
+
+            job.postprocess.side_effect = [WorkflowError("test"), None]
+        scheduler._finish_jobs()
+        call = job.postprocess.await_args
+
+    assert call.kwargs["store_in_storage"] is expected
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_remote_group_stores_each_file_once(mock_dag, failed):
+    class StorageFile(AnnotatedString):
+        def __init__(self, name):
+            super().__init__(name)
+            self.is_storage = True
+            self.should_not_be_retrieved_from_storage = False
+            self.store_in_storage = AsyncMock()
+            self.exists_local = AsyncMock(return_value=True)
+            self.exists_in_storage = AsyncMock(return_value=True)
+            self.mtime = AsyncMock(return_value=MagicMock(storage=lambda: 1))
+            self.touch = MagicMock()
+
+    mock_dag.workflow.keep_storage_local_at_runtime = True
+    jobs = []
+    for i in range(2):
+        job = MagicMock()
+        job.output = [StorageFile(f"output{i}")]
+        job.log = [StorageFile(f"log{i}")]
+        job.benchmark = StorageFile(f"benchmark{i}")
+        job.input = []
+        job.is_local = True
+
+        async def postprocess(
+            *, store_in_storage=True, error=False, _job=job, **kwargs
+        ):
+            await mock_dag.handle_storage(
+                _job, store_in_storage=store_in_storage, store_only_log=error
+            )
+
+        job.postprocess = AsyncMock(side_effect=postprocess)
+        jobs.append(job)
+
+    mock_dag.needrun_jobs = lambda exclude_finished: jobs
+    mock_dag.toposorted = lambda jobs: [jobs]
+    mock_dag.finished = lambda job: not failed or job is jobs[0]
+
+    remote = _make_scheduler(ExecMode.REMOTE)
+    remote._tofinish = [jobs[0]] if failed else jobs
+    remote._finish_jobs()
+    if failed:
+        remote.running.add(jobs[1])
+        jobs[1].restart_times = 0
+        jobs[1].attempt = 1
+        remote._handle_error(jobs[1])
+    asyncio.run(mock_dag.store_storage_outputs())
+
+    async def postprocess_group(**kwargs):
+        for job in jobs:
+            await job.postprocess(**kwargs)
+
+    group = MagicMock()
+    group.is_local = False
+    group.is_group.return_value = True
+    group.jobs = jobs
+    group.postprocess = AsyncMock(side_effect=postprocess_group)
+    group.restart_times = 0
+    group.attempt = 1
+    main = _make_scheduler(ExecMode.DEFAULT)
+    if failed:
+        main.running.add(group)
+        main._handle_error(group)
+    else:
+        main._tofinish = [group]
+        main._finish_jobs()
+
+    for job in jobs:
+        job.log[0].store_in_storage.assert_awaited_once()
+        if not failed or job is jobs[0]:
+            job.output[0].store_in_storage.assert_awaited_once()
+            job.benchmark.store_in_storage.assert_awaited_once()
+        else:
+            job.output[0].store_in_storage.assert_not_awaited()
+            job.benchmark.store_in_storage.assert_not_awaited()
