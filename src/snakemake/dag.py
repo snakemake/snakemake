@@ -454,6 +454,9 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
 
                             if self.finished(job):
                                 for f in chain(job.output, benchmark):
+                                    logger.debug(
+                                        f"Checking if file {f} should be stored in storage: {await tostore(f), is_excluded_from_storage(f)}"
+                                    )
                                     if await tostore(f):
                                         tg.create_task(f.store_in_storage())
                             for f in job.log:
