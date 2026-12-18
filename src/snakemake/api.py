@@ -582,6 +582,13 @@ class DAGApi(ApiBase):
         if group_settings is None:
             group_settings = GroupSettings()
 
+        # Parse the Snakefile before the checks below. DAGApi used to do this
+        # while it was being constructed, so a Snakefile that does not even
+        # parse reported its syntax error rather than, say, the missing --cores
+        # (see tests/tests.py::test_issue3875). Execution needs the workflow in
+        # any case, so there is nothing to defer here.
+        workflow = self.workflow_api._workflow
+
         if (
             remote_execution_settings.immediate_submit
             and not self.workflow_api.storage_settings.notemp
@@ -733,7 +740,6 @@ class DAGApi(ApiBase):
 
         scheduler_plugin = SchedulerPluginRegistry().get_plugin(scheduler)
 
-        workflow = self.workflow_api._workflow
         workflow.execution_settings = execution_settings
         workflow.remote_execution_settings = remote_execution_settings
         workflow.scheduling_settings = scheduling_settings
