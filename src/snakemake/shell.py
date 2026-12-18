@@ -215,20 +215,18 @@ class shell:
         close_fds = not ON_WINDOWS
         context = dict()
 
-        if not is_script():
-            func_context = inspect.currentframe().f_back.f_locals
-
-            if func_context.get(RULEFUNC_CONTEXT_MARKER):
-                # If this comes from a rule, we expect certain information to be passed
-                # implicitly via the rule func context, which is added here.
-                context = func_context
-            elif "snakemake" in func_context and hasattr(
-                func_context["snakemake"], "threads"
-            ):
-                # We are called from a script/wrapper.
-                # Infer threads from snakemake object, so that env variables like
-                # OMP_NUM_THREADS have reasonable defaults instead of 1
-                context = {"threads": func_context["snakemake"].threads}
+        func_context = inspect.currentframe().f_back.f_locals
+        if not is_script() and func_context.get(RULEFUNC_CONTEXT_MARKER):
+            # If this comes from a rule, we expect certain information to be passed
+            # implicitly via the rule func context, which is added here.
+            context = func_context
+        elif "snakemake" in func_context and hasattr(
+            func_context["snakemake"], "threads"
+        ):
+            # We are called from a script/wrapper.
+            # Infer threads from snakemake object, so that env variables like
+            # OMP_NUM_THREADS have reasonable defaults instead of 1
+            context = {"threads": func_context["snakemake"].threads}
 
         # add kwargs to context (overwriting the locals of the caller)
         context.update(kwargs)
@@ -248,7 +246,7 @@ class shell:
         else:
             jobid = None
             software_env = None
-            threads = None
+            threads = context.get("threads")
             not_block_search_path_envvars = False
             is_shell = False
             bench_record = None

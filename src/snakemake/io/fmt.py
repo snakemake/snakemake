@@ -1,5 +1,5 @@
 from snakemake.common.tbdstring import TBDString
-from snakemake.io import get_flag_value, is_flagged, _IOFile
+from snakemake.io import get_flag_value, is_flagged, is_excluded_from_storage, _IOFile
 
 
 def fmt_iofile(f, as_input: bool = False, as_output: bool = False) -> str:
@@ -8,7 +8,7 @@ def fmt_iofile(f, as_input: bool = False, as_output: bool = False) -> str:
         assert isinstance(f, str)
         return f
 
-    if f.is_storage:
+    if f.is_storage and not is_excluded_from_storage(f):
         if as_input:
             if f.storage_object.retrieve:
                 storage_phrase = "retrieve from storage"

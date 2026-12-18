@@ -1168,6 +1168,12 @@ def flag(value, flag_type, flag_value: Any = True):
     return [flag(v, flag_type, flag_value=flag_value) for v in value]
 
 
+def is_excluded_from_storage(f: _IOFile) -> bool:
+    return (
+        is_flagged(f, "pipe") or is_flagged(f, "service") or is_flagged(f, "nodelocal")
+    )
+
+
 def check(
     iofile: str, rule: Optional["snakemake.rules.Rule"] = None, is_storage: bool = False
 ) -> None:

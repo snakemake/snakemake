@@ -70,6 +70,7 @@ from snakemake.io import (
     flags,
     get_flag_value,
     is_callable,
+    is_excluded_from_storage,
     is_flagged,
     wait_for_files,
     IOCacheLoadError,
@@ -445,6 +446,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                             async def tostore(f):
                                 return (
                                     f.is_storage
+                                    and not is_excluded_from_storage(f)
                                     and f
                                     not in self.workflow.storage_settings.unneeded_temp_files
                                     and await f.exists_local()
@@ -454,9 +456,21 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                 for f in chain(job.output, benchmark):
                                     if await tostore(f):
                                         tg.create_task(f.store_in_storage())
+                                    elif f.is_storage and await f.exists_in_storage():
+                                        logger.info(
+                                            f"Removing stale output {f.storage_object.print_query} from storage."
+                                        )
+                                        tg.create_task(
+                                            f.storage_object.managed_remove()
+                                        )
                             for f in job.log:
                                 if await tostore(f):
                                     tg.create_task(f.store_in_storage())
+                                elif f.is_storage and await f.exists_in_storage():
+                                    logger.info(
+                                        f"Removing stale log {f.storage_object.print_query} from storage."
+                                    )
+                                    tg.create_task(f.storage_object.managed_remove())
             except ExceptionGroup as e:
                 raise WorkflowError("Failed to store output in storage.", e)
 
