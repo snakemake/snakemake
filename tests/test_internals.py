@@ -1,4 +1,5 @@
 import asyncio
+from importlib import import_module
 import os
 import stat
 import sys
@@ -29,6 +30,27 @@ from snakemake.scheduling import job_scheduler
 from snakemake.scheduling.job_scheduler import JobRateLimiter, JobScheduler
 from snakemake.settings.types import MaxJobsPerTimespan
 from snakemake_interface_common.exceptions import WorkflowError
+
+
+def test_shell_uses_threads_from_script_context(monkeypatch):
+    # snakemake.__init__ re-exports the shell class as `snakemake.shell`.
+    shell_module = import_module("snakemake.shell")
+    monkeypatch.setattr(shell_module, "is_script", lambda: True)
+    captured_env = {}
+
+    def popen(*args, **kwargs):
+        captured_env.update(kwargs["env"])
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(shell_module.sp, "Popen", popen)
+
+    def call_shell():
+        snakemake = SimpleNamespace(threads=4)
+        shell_module.shell("true")
+
+    call_shell()
+
+    assert captured_env["OMP_NUM_THREADS"] == "4"
 
 
 def test_param_store_namedtuple_roundtrip():

@@ -1732,6 +1732,35 @@ def test_pipes_simple():
 
 
 @skip_on_windows
+def test_pipes_remote_storage():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workdir = Path(tmpdir) / "workflow"
+        shutil.copytree(dpath("test_pipes"), workdir)
+        run(
+            dpath("test_pipes"),
+            cluster=str(dpath("test_storage_localrule") / "qsub"),
+            default_storage_provider="fs",
+            default_storage_prefix="fs-storage",
+            tmpdir=workdir,
+            check_results=False,
+            cleanup=False,
+            remote_job_local_storage_prefix=Path(tmpdir) / "remotejobs/$JOBID",
+            local_storage_prefix=Path(tmpdir) / "localjobs",
+            shared_fs_usage=[
+                SharedFSUsage.PERSISTENCE,
+                SharedFSUsage.SOURCE_CACHE,
+                SharedFSUsage.SOURCES,
+            ],
+        )
+        for i in range(2):
+            output = f"test.{i}.out"
+            assert (workdir / "fs-storage" / output).read_text() == (
+                dpath("test_pipes") / "expected-results" / output
+            ).read_text()
+            assert not (workdir / "fs-storage" / f"test.{i}.txt").exists()
+
+
+@skip_on_windows
 def test_pipes_multiple():
     # see github issue #975
     run(dpath("test_pipes_multiple"), cores=5)
