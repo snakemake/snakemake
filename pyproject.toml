@@ -179,6 +179,7 @@ cmd = [
   "tests/test_output_index.py",
   "tests/test_prefix_lookup.py",
   "tests/test_args.py",
+  "tests/test_detailed_reasoning.py",
 ]
 default-environment = "dev"
 
@@ -207,6 +208,7 @@ cmd = [
   "tests/test_output_index.py",
   "tests/test_prefix_lookup.py",
   "tests/test_args.py",
+  "tests/test_detailed_reasoning.py",
   # the tests below were never tested in the old CI and currently fail
   # "tests/test_persistence.py"
   # "tests/test_script.py",
