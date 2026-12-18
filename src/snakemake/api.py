@@ -376,6 +376,7 @@ class WorkflowApi(ApiBase):
 
     _workflow_store: Optional[Workflow] = field(init=False, default=None)
     _workdir_handler: Optional[WorkdirHandler] = field(init=False)
+    _dag_settings: Optional[DAGSettings] = field(init=False, default=None)
 
     def _include_snakefile(self, workflow, **kwargs) -> None:
         """Parse the Snakefile and only then set up the log file.
@@ -462,6 +463,8 @@ class WorkflowApi(ApiBase):
     def _workflow(self):
         if self._workflow_store is None:
             workflow = self._get_workflow()
+            if self._dag_settings is not None:
+                workflow.dag_settings = self._dag_settings
             self._workflow_store = workflow
             self._include_snakefile(
                 workflow, overwrite_default_target=True, print_compilation=False
@@ -519,7 +522,17 @@ class DAGApi(ApiBase):
     dag_settings: DAGSettings
 
     def __post_init__(self):
-        self.workflow_api._workflow.dag_settings = self.dag_settings
+        # Hand the settings over without touching workflow_api._workflow: that
+        # property builds the Workflow and parses the Snakefile, and doing so
+        # here means it happens before the no-execution modes below have
+        # supplied their defaults (see _no_exec). The Workflow snapshots
+        # resource_settings.cores when it is constructed, so a Snakefile using
+        # `threads: workflow.cores` would then fail for --summary, --dag and
+        # friends even though those never run a job.
+        self.workflow_api._dag_settings = self.dag_settings
+        if self.workflow_api._workflow_store is not None:
+            # Already built, e.g. because lint() ran first: apply directly.
+            self.workflow_api._workflow_store.dag_settings = self.dag_settings
 
     def execute_workflow(
         self,
@@ -749,7 +762,11 @@ class DAGApi(ApiBase):
     def _no_exec(method):
         @functools.wraps(method)
         def _handle_no_exec(self, *args, **kwargs):
-            self.workflow_api.resource_settings.cores = 1
+            # Nothing is executed, so a core count is not meaningful; supply one
+            # for workflows that read workflow.cores. Only when unset, so that
+            # an explicit --cores N still reaches the workflow unchanged.
+            if self.workflow_api.resource_settings.cores is None:
+                self.workflow_api.resource_settings.cores = 1
             return method(self, *args, **kwargs)
 
         return _handle_no_exec
