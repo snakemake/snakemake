@@ -830,9 +830,7 @@ class Job(
             self.reset_params_and_resources(force=True)
             for kind, values in (("resource", self.resources), ("param", self.params)):
                 for name, value in values._allitems():
-                    if isinstance(
-                        value, TBDString
-                    ):
+                    if isinstance(value, TBDString):
                         raise WorkflowError(
                             f"Unresolved {kind} {name!r} in rule {self.rule.name}. "
                             "This might be a bug in Snakemake, please report it or "
