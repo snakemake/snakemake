@@ -46,7 +46,7 @@ from snakemake.io import (
     get_flag_value,
     wait_for_files,
 )
-from snakemake.iocontainers import ResourceList, Wildcards
+from snakemake.iocontainers import InputFiles, ResourceList, Wildcards
 from snakemake.settings.types import SharedFSUsage
 from snakemake.resources import GroupResources, Resources
 from snakemake.target_jobs import TargetSpec
@@ -441,18 +441,18 @@ class Job(
     @property
     def params(self):
         if self._params is None:
-            self._expand_params()
+            self._expand_params(self.input)
         return self._params
 
     @property
     def non_derived_params(self):
         if self._non_derived_params is None:
-            self._expand_params()
+            self._expand_params(self.input)
         return self._non_derived_params
 
-    def _expand_params(self):
+    def _expand_params(self, input: InputFiles) -> None:
         self._params, self._non_derived_params = self.rule.expand_params(
-            self.wildcards_dict, self.input, self.output, self
+            self.wildcards_dict, input, self.output, self
         )
 
     @property
@@ -495,28 +495,31 @@ class Job(
     @property
     def resources(self) -> ResourceList:
         if self._resources is None:
-            if self.dag.workflow.local_exec or self.is_local:
-                skip_evaluation = set()
-            else:
-                # tmpdir should be evaluated in the context of the actual execution
-                skip_evaluation = {"tmpdir"}
-            self._resources = self.rule.expand_resources(
-                self.wildcards_dict,
-                self.input,
-                self.attempt,
-                skip_evaluation=skip_evaluation,
-            )
+            self._expand_resources(self.input)
+        return self._resources
+
+    def _expand_resources(self, input: InputFiles) -> None:
+        if self.dag.workflow.local_exec or self.is_local:
+            skip_evaluation = set()
+        else:
+            # tmpdir should be evaluated in the context of the actual execution
+            skip_evaluation = {"tmpdir"}
+        self._resources = self.rule.expand_resources(
+            self.wildcards_dict,
+            input,
+            self.attempt,
+            skip_evaluation=skip_evaluation,
+        )
         if self._aux_resources and any(
-            name not in self._resources.keys() for name in self._aux_resources.keys()
+            name not in self._resources for name in self._aux_resources
         ):
             self._resources.update(self._aux_resources)
-        return self._resources
 
     @property
     def scheduler_resources(self) -> Dict[str, Union[int, str]]:
         return self._get_scheduler_resources()
 
-    def reset_params_and_resources(self, force: bool = False):
+    def reset_params_and_resources(self, force: bool = False) -> None:
         if force or not self._params_and_resources_resetted:
             self._resources = None
             self._params = None
@@ -828,6 +831,17 @@ class Job(
         # the scheduler to not yet being able to fully resolve everything.
         def reevaluate_params_and_resources():
             self.reset_params_and_resources(force=True)
+            # We expand the resources using locally available input file sizes if possible.
+            # This is important to ensure that resource calculations use what is available locally
+            # and updated by previous jobs. Or alternatively the file might not yet be uploaded
+            # to the storage.
+            input_files = InputFiles(toclone=self.input, use_local_size=True)
+            self._expand_resources(
+                input=input_files,
+            )
+            self._expand_params(
+                input=input_files,
+            )
             for kind, values in (("resource", self.resources), ("param", self.params)):
                 for name, value in values._allitems():
                     if isinstance(value, TBDString):

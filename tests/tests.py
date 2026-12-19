@@ -3302,6 +3302,7 @@ def test_access_patterns():
         overwrite_groups={"b": "g1", "c": "g1"},
         default_storage_provider="fs",
         default_storage_prefix="fs-storage",
+        default_resources=["mem_mb=input.size+7", "disk_mb=input.size+7"],
         shared_fs_usage=[
             SharedFSUsage.PERSISTENCE,
             SharedFSUsage.SOURCE_CACHE,

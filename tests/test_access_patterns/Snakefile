@@ -33,6 +33,8 @@ rule c:
     log:
         "logs/c/{dataset}.log"
     shell:
+        "test {resources.mem_mb} -eq $(( $(wc -c < {input}) + 7 )); "
+        "test {resources.disk_mb} -eq $(( $(wc -c < {input}) + 7 )); "
         "(set +eo pipefail; readlink {input} > {output} || true) 2> {log}"
 
 
