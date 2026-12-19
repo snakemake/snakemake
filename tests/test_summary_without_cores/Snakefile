@@ -1,0 +1,11 @@
+rule all:
+    input:
+        "out.txt",
+
+
+rule test:
+    output:
+        "out.txt",
+    threads: workflow.cores
+    shell:
+        "echo {threads} > {output}"

@@ -3352,6 +3352,17 @@ def test_summary():
 
 
 @skip_on_windows  # OS agnostic
+def test_summary_without_cores():
+    # --summary only reports on files, so it must not require --cores, not even
+    # when a rule derives its thread count from workflow.cores.
+    run(
+        dpath("test_summary_without_cores"),
+        shellcmd="snakemake --summary",
+        check_results=False,
+    )
+
+
+@skip_on_windows  # OS agnostic
 def test_exists():
     run(dpath("test_exists"), check_results=False, executor="dryrun")
 
