@@ -2843,6 +2843,46 @@ def test_ensure_checksum_fail():
     run(dpath("test_ensure"), targets=["d"], shouldfail=True)
 
 
+@skip_on_windows  # same mechanism on all platforms; avoid shell-portability nits
+def test_github_issue4450(tmp_path):
+    """After a job fails on a changed config, the retry must rerun the failed
+    job so the output reflects the new config (see #4450). Before the fix, the
+    failed run overwrote the metadata as if the attempt had succeeded, so the
+    retry mistakenly concluded that everything was up to date and the result
+    stayed at the previous config's value.
+    """
+    workdir = tmp_path / "workdir"
+    shutil.copytree(dpath("test_github_issue4450"), workdir)
+
+    def snakemake(*args):
+        return sp.run(
+            [sys.executable, "-m", "snakemake", "--cores", "1", *args],
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+        )
+
+    res = snakemake("--config", "value=old")
+    assert res.returncode == 0, res.stderr
+    assert (workdir / "result.txt").read_text() == "old\n"
+
+    (workdir / "fail.flag").touch()
+    res = snakemake("--config", "value=new")
+    assert res.returncode != 0
+    # middle.txt was never produced, result.txt still holds the first run's value
+    assert not (workdir / "middle.txt").exists()
+    assert (workdir / "result.txt").read_text() == "old\n"
+
+    (workdir / "fail.flag").unlink()
+    res = snakemake("--rerun-incomplete", "--config", "value=new")
+    assert res.returncode == 0, res.stderr
+    # The retry must rerun both jobs so the final result reflects value=new;
+    # before the fix, snakemake reported "Nothing to be done" and result.txt
+    # stayed at "old".
+    assert "Nothing to be done" not in res.stderr + res.stdout
+    assert (workdir / "result.txt").read_text() == "new\n"
+
+
 def test_fstring():
     run(dpath("test_fstring"), targets=["SID23454678.txt"])
 

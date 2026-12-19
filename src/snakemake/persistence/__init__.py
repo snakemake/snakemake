@@ -387,6 +387,20 @@ class PersistenceBase(
         for f in job.output:
             self._mark_incomplete(self._get_key(f), external_jobid)
 
+    def drop_incomplete_markers(self, job: Any) -> None:
+        """Remove the incomplete markers that `started()` set on a job's outputs
+        without touching the metadata records.
+
+        Use this on a failed run that still leaves the output files in place:
+        the markers from `started()` would otherwise keep flagging those files
+        for `--rerun-incomplete` even when the retry is expected to produce them
+        via normal DAG scheduling. Metadata recorded by the last successful run
+        is preserved so provenance checks can still detect changes.
+        """
+        self._clear_cache()
+        for f in job.output:
+            self._unmark_incomplete(self._get_key(f))
+
     async def finished(self, job: Any) -> None:
         """
         Unmark the outputs of a finished job as incomplete.
