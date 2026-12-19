@@ -63,6 +63,37 @@ def test_param_store_namedtuple_roundtrip():
     assert unpacked.alias == "primary"
 
 
+@pytest.mark.parametrize(
+    "use_local_size,retrieve,local_exists,expected",
+    [
+        (True, True, True, 3),
+        (False, True, True, 42),
+        (True, False, True, 42),
+        (True, True, False, 42),
+    ],
+)
+def test_input_size_with_local_storage_copy(
+    tmp_path, use_local_size, retrieve, local_exists, expected
+):
+    class StorageInput(str):
+        is_storage = True
+        should_not_be_retrieved_from_storage = not retrieve
+
+        async def size(self):
+            return 42
+
+        async def size_local(self):
+            return os.path.getsize(self)
+
+    path = tmp_path / "input"
+    if local_exists:
+        path.write_text("abc")
+    inputs = InputFiles(
+        toclone=[StorageInput(str(path))], use_local_size=use_local_size
+    )
+    assert inputs.size == expected
+
+
 def test_subpath():
     assert subpath("test.txt", strip_suffix=".txt") == "test"
     assert subpath("test.txt", basename=True) == "test.txt"

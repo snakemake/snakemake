@@ -19,6 +19,8 @@ import pytest
 from snakemake.exceptions import ResourceConversionError
 from snakemake.exceptions import ResourceDuplicationError
 from snakemake.io import _IOFile
+from snakemake.jobs import Job
+from snakemake.common.tbdstring import TBDString
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
 from snakemake.resources import GroupResources, is_ordinary_string, Resources, Resource
@@ -1227,6 +1229,48 @@ def test_pathlib_missing_file():
 @skip_on_windows
 def test_group_jobs():
     run(dpath("test_group_jobs"), cluster="./qsub")
+
+
+@skip_on_windows
+def test_group_jobs_dynamic_resources():
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        cluster=str(dpath("test_group_jobs") / "qsub"),
+        default_resources=["mem_mb=input.size"],
+        check_results=False,
+    )
+
+
+@skip_on_windows
+def test_prepare_reevaluates_cached_resources_and_params(mocker):
+    original_init = Job.__init__
+    cached = []
+
+    def init_with_early_evaluation(job, *args, **kwargs):
+        original_init(job, *args, **kwargs)
+        if job.rule.name == "consume":
+            cached.append((job.resources.mem_mb, job.params.memory))
+            job._params_and_resources_resetted = True
+
+    mocker.patch.object(Job, "__init__", init_with_early_evaluation)
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        default_resources=["mem_mb=input.size"],
+        check_results=False,
+    )
+    assert cached
+    assert all(isinstance(value, TBDString) for values in cached for value in values)
+
+
+@pytest.mark.parametrize("kind", ["resource", "param"])
+@skip_on_windows
+def test_prepare_rejects_unresolved_values(kind):
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        default_resources=["mem_mb=input.size"],
+        config={"unresolved": kind},
+        shouldfail=WorkflowError,
+    )
 
 
 @skip_on_windows
@@ -3258,6 +3302,7 @@ def test_access_patterns():
         overwrite_groups={"b": "g1", "c": "g1"},
         default_storage_provider="fs",
         default_storage_prefix="fs-storage",
+        default_resources=["mem_mb=input.size+7", "disk_mb=input.size+7"],
         shared_fs_usage=[
             SharedFSUsage.PERSISTENCE,
             SharedFSUsage.SOURCE_CACHE,
