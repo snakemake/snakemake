@@ -511,7 +511,7 @@ class Job(
             skip_evaluation=skip_evaluation,
         )
         if self._aux_resources and any(
-            name not in self._resources for name in self._aux_resources
+            name not in self._resources.keys() for name in self._aux_resources
         ):
             self._resources.update(self._aux_resources)
 
