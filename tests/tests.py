@@ -1269,7 +1269,7 @@ def test_prepare_rejects_unresolved_values(kind):
         dpath("fixtures/group_dynamic_resources"),
         default_resources=["mem_mb=input.size"],
         config={"unresolved": kind},
-        shouldfail=AssertionError,
+        shouldfail=WorkflowError,
     )
 
 
