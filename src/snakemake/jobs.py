@@ -1248,18 +1248,38 @@ class Job(
                 )
 
         except Exception as e:
-            # cleanup metadata in case of any exception above
-            self.dag.workflow.persistence.cleanup(self)
+            # Drop the incomplete markers that started() set, but keep the
+            # metadata record from any previous successful run so a retry can
+            # still detect provenance changes. Erasing the record here would
+            # make the next invocation see the outputs as never produced, and
+            # once error handling cleans up the output files there would be
+            # nothing left to tell snakemake that the attempted params/code
+            # differ from the last successful run (see #4450).
+            self.dag.workflow.persistence.drop_incomplete_markers(self)
             raise e
 
-        try:
-            await self.dag.workflow.persistence.finished(self)
-        except IOError as e:
-            raise WorkflowError(
-                "Error recording metadata for finished job "
-                "({}). Please ensure write permissions for the "
-                "directory {}".format(e, self.dag.workflow.persistence.path)
-            )
+        if not error:
+            try:
+                await self.dag.workflow.persistence.finished(self)
+            except IOError as e:
+                raise WorkflowError(
+                    "Error recording metadata for finished job "
+                    "({}). Please ensure write permissions for the "
+                    "directory {}".format(e, self.dag.workflow.persistence.path)
+                )
+        elif not self.dag.workflow.execution_settings.keep_incomplete:
+            # On error we must not call finished(): it would record the failed
+            # attempt as a successful run, overwriting the provenance metadata
+            # of the last successful run and unmarking the incomplete marker
+            # started() set. Preserve the previous record so the next
+            # invocation can still detect that the attempted params/code
+            # differ from what actually produced the output (see #4450).
+            # Drop the incomplete markers because the output files are about
+            # to be removed below; a stale marker on a non-existent file would
+            # be a no-op for --rerun-incomplete but we tidy it up for clarity.
+            # In the --keep-incomplete branch the markers deliberately stay so
+            # --rerun-incomplete still flags the kept outputs.
+            self.dag.workflow.persistence.drop_incomplete_markers(self)
 
         if error and not self.dag.workflow.execution_settings.keep_incomplete:
             await self.cleanup(skip_cleanup_outputs)

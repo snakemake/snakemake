@@ -1,0 +1,13 @@
+# Regression test for #4450: after a job fails on a config change, the
+# retry must rerun the failed job (and its downstream consumers) so the
+# output reflects the new config, not the previous successful run.
+
+rule final:
+    input: "middle.txt"
+    output: "result.txt"
+    shell: "cp {input} {output}"
+
+rule first:
+    output: "middle.txt"
+    params: value=config["value"]
+    shell: "test ! -e fail.flag && echo {params.value} > {output}"
