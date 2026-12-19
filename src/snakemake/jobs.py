@@ -89,7 +89,7 @@ def get_script_mtime(path: str) -> float:
 
 class AbstractJob(JobExecutorInterface, JobSchedulerInterface):
     @abstractmethod
-    def reset_params_and_resources(self): ...
+    def reset_params_and_resources(self, force: bool = False): ...
 
     @abstractmethod
     def get_target_spec(self): ...
@@ -516,10 +516,11 @@ class Job(
     def scheduler_resources(self) -> Dict[str, Union[int, str]]:
         return self._get_scheduler_resources()
 
-    def reset_params_and_resources(self):
-        if not self._params_and_resources_resetted:
+    def reset_params_and_resources(self, force: bool = False):
+        if force or not self._params_and_resources_resetted:
             self._resources = None
             self._params = None
+            self._non_derived_params = None
             self._params_and_resources_resetted = True
 
     @property
@@ -795,10 +796,6 @@ class Job(
         if not self.is_norun:
             await self.remove_existing_output()
 
-            # Create tmpdir if necessary
-            if self.resources.get("tmpdir"):
-                os.makedirs(self.resources.tmpdir, exist_ok=True)
-
             for f in self.output:
                 if is_flagged(f, "update") and await f.exists():
                     self.rule.workflow.persistence.backup_output(Path(f))
@@ -825,6 +822,29 @@ class Job(
                 rule=self.rule,
             )
 
+        # Perform a final re-evaluation of parameters and resources
+        # This ensures that any dynamic resources or parameters are fully evaluated before execution.
+        # We have a re-evaluation in the scheduler, but e.g. pipe jobs may cause
+        # the scheduler to not yet being able to fully resolve everything.
+        def reevaluate_params_and_resources():
+            self.reset_params_and_resources(force=True)
+            for kind, values in (("resource", self.resources), ("param", self.params)):
+                for name, value in values._allitems():
+                    if isinstance(
+                        value, TBDString
+                    ):
+                        raise WorkflowError(
+                            f"Unresolved {kind} {name!r} in rule {self.rule.name}. "
+                            "This might be a bug in Snakemake, please report it or "
+                            "try to fix it yourself."
+                        )
+
+        # Resource and param functions may synchronously run async file operations.
+        await asyncio.to_thread(reevaluate_params_and_resources)
+
+        if not self.is_norun and self.resources.get("tmpdir"):
+            os.makedirs(self.resources.tmpdir, exist_ok=True)
+
         if not self.is_shadow or self.is_norun:
             return
 
@@ -841,14 +861,12 @@ class Job(
             or self.rule.shadow_depth == "copy-minimal"
         ):
             # Re-create the directory structure in the shadow directory
-            for f, d in set(
-                [
-                    (item, os.path.dirname(item))
-                    for sublist in [self.input, self.output, self.log]
-                    if sublist is not None
-                    for item in sublist
-                ]
-            ):
+            for f, d in {
+                (item, os.path.dirname(item))
+                for sublist in [self.input, self.output, self.log]
+                if sublist is not None
+                for item in sublist
+            }:
                 if d and not os.path.isabs(d):
                     rel_path = os.path.relpath(d)
                     # Only create subdirectories
@@ -859,9 +877,8 @@ class Job(
                     else:
                         raise RuleException(
                             "The following file name references a parent directory relative to your workdir.\n"
-                            'This isn\'t supported for shadow: "{}". Consider using an absolute path instead.\n{}'.format(
-                                f, self.rule.shadow_depth
-                            ),
+                            f'This isn\'t supported for shadow: "{f}". Consider using an absolute path '
+                            f"instead.\n{self.rule.shadow_depth}",
                             rule=self.rule,
                         )
 
@@ -1467,9 +1484,9 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         for job in self.jobs:
             await job.remove_existing_output()
 
-    def reset_params_and_resources(self):
+    def reset_params_and_resources(self, force: bool = False):
         for job in self.jobs:
-            job.reset_params_and_resources()
+            job.reset_params_and_resources(force=force)
 
     def get_wait_for_files(self):
         local_input = [
