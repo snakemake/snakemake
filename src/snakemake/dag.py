@@ -26,6 +26,9 @@ from itertools import chain, filterfalse, groupby
 from operator import attrgetter
 from pathlib import Path
 from tabulate import tabulate
+
+import humanfriendly
+
 from snakemake.common.typing import AnySet
 from snakemake.io.flags.access_patterns import AccessPattern
 from snakemake.io.fmt import fmt_iofile
@@ -3336,8 +3339,21 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     )
         return changed
 
-    def get_sources(self):
+    def get_sources(self, git_max_file_size: int | None = None):
         files = set()
+
+        def add_file_with_size_limit(f):
+            filesize = os.path.getsize(f)
+            if git_max_file_size is not None and filesize > git_max_file_size:
+                logger.warning(
+                    f"Skipping the source file {f} for upload. Its size "
+                    f"{filesize} exceeds "
+                    f"the maximum file size ({humanfriendly.format_size(git_max_file_size)}). "
+                    "Consider to provide the file as "
+                    "input file instead."
+                )
+                return
+            files.add(f)
 
         def local_path(f):
             if not isinstance(f, SourceFile) and is_local_file(f):
@@ -3374,6 +3390,10 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     for f in files
                 )
 
+        def add_local_file(f: Path):
+            if f.is_relative_to(Path.cwd()):
+                files.add(str(f.relative_to(Path.cwd())))
+
         for job in self.jobs:
             assert not job.is_group(), "bug: groups should not be yielded by DAG.jobs"
             if job.software_env_spec:
@@ -3383,6 +3403,17 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         # url points to a local env file
                         env_path = norm_rule_relpath(f, job.rule)
                         files.add(env_path)
+            for f in job.input:
+                if is_flagged(f, "local"):
+                    f = Path(f)
+                    # no size limit for local input files
+                    if f.is_dir():
+                        for subfile in f.rglob("*"):
+                            if subfile.is_file():
+                                add_local_file(subfile)
+                    else:
+                        add_local_file(f)
+                # TODO handle sourcecache_entry files as well?
 
         for f in self.workflow.configfiles:
             files.add(os.path.relpath(f))
@@ -3395,7 +3426,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             )
             for f in out.decode().split("\n"):
                 if f:
-                    files.add(os.path.relpath(f))
+                    add_file_with_size_limit(os.path.relpath(f))
         except subprocess.CalledProcessError as e:
             if "fatal: not a git repository" in e.stderr.decode().lower():
                 logger.warning(

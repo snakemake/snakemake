@@ -421,7 +421,7 @@ class Workflow(WorkflowExecutorInterface):
 
     def write_source_archive(self, path: Path):
         def get_files():
-            for f in self.dag.get_sources():
+            for f in self.dag.get_sources(git_max_file_size=10000000):
                 if f.startswith(".."):
                     logger.warning(
                         f"Ignoring source file {f}! Only files relative "
@@ -430,20 +430,6 @@ class Workflow(WorkflowExecutorInterface):
                         "the workflow from a directory below which all the sources "
                         "are located (may be in subfolders) and also ensure that any "
                         "config files you refer to are inside that directory."
-                    )
-                    continue
-
-                # The kubernetes API can't create secret files larger than 1MB.
-                source_file_size = os.path.getsize(f)
-                max_file_size = 10000000
-                if source_file_size > max_file_size:
-                    logger.warning(
-                        "Skipping the source file for upload {f}. Its size "
-                        "{source_file_size} exceeds "
-                        "the maximum file size (10MB). Consider to provide the file as "
-                        "input file instead.".format(
-                            f=f, source_file_size=source_file_size
-                        )
                     )
                     continue
                 yield f
