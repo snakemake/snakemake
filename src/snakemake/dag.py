@@ -3343,15 +3343,16 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         files = set()
 
         def add_file_with_size_limit(f):
-            filesize = os.path.getsize(f)
-            if git_max_file_size is not None and filesize > git_max_file_size:
-                logger.warning(
-                    f"Skipping the source file {f} for upload. Its size "
-                    f"{filesize} exceeds "
-                    f"the maximum file size ({humanfriendly.format_size(git_max_file_size)}). "
-                    "Consider to provide the file as "
-                    "input file instead."
-                )
+            if git_max_file_size is not None:
+                filesize = os.path.getsize(f)
+                if filesize > git_max_file_size:
+                    logger.warning(
+                        f"Skipping the source file {f} for upload. Its size "
+                        f"{filesize} exceeds "
+                        f"the maximum file size ({humanfriendly.format_size(git_max_file_size)}). "
+                        "Consider to provide the file as "
+                        "input file instead."
+                    )
                 return
             files.add(f)
 
@@ -3391,6 +3392,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                 )
 
         def add_local_file(f: Path):
+            f = f.absolute()
             if f.is_relative_to(Path.cwd()):
                 files.add(str(f.relative_to(Path.cwd())))
             else:
@@ -3410,8 +3412,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         env_path = norm_rule_relpath(f, job.rule)
                         files.add(env_path)
             for f in job.input:
-                if is_flagged(f, "local"):
-                    f = Path(f)
+                if is_flagged(f, "local") and (f := Path(f)).exists():
                     # no size limit for local input files
                     if f.is_dir():
                         for subfile in f.rglob("*"):
