@@ -188,7 +188,7 @@ class SoftwareDeploymentManager:
             in self.workflow.storage_settings.shared_fs_usage
             or self.workflow.remote_exec
         )
-        deploy = deploy and (
+        deploy_all = deploy and (
             SharedFSUsage.SOFTWARE_DEPLOYMENT
             in self.workflow.storage_settings.shared_fs_usage
             or self.workflow.remote_exec
@@ -196,11 +196,23 @@ class SoftwareDeploymentManager:
         if not cache and not deploy:
             return
 
-        envs = self._collect_envs(jobs)
+        jobs = list(jobs)
+        local_envs = (
+            set(self._collect_envs(job for job in jobs if job.is_local))
+            if deploy and not deploy_all
+            else set()
+        )
+        envs = self._collect_envs(
+            jobs if cache or deploy_all else (job for job in jobs if job.is_local)
+        )
 
         if self.workflow.dryrun:
             n_cache = sum(env.is_cacheable() for env in envs) if cache else 0
-            n_deploy = sum(self._needs_deployment(env) for env in envs) if deploy else 0
+            n_deploy = sum(
+                self._needs_deployment(env)
+                for env in envs
+                if deploy_all or env in local_envs
+            )
             if n_cache:
                 self._log(f"Will cache assets of {n_cache} software environments.")
             if n_deploy:
@@ -210,7 +222,7 @@ class SoftwareDeploymentManager:
         for env in envs:
             if cache and env.is_cacheable():
                 await self._cache_env(env)
-            if deploy and self._needs_deployment(env):
+            if (deploy_all or env in local_envs) and self._needs_deployment(env):
                 self._log(f"Deploying software environment {env.spec}.")
                 await self._deploy_env(env)
 

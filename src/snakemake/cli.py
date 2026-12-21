@@ -1593,6 +1593,8 @@ def get_argument_parser(
             help="Set assumptions on shared filesystem for non-local "
             "workflow execution. To disable any sharing via the filesystem, "
             "specify `none`. "
+            "Software environments for local jobs are deployed locally even when "
+            "`software-deployment` is not shared. "
             "Usually, the executor plugin sets this to a correct "
             "default. However, sometimes it is worth tuning this setting, e.g. for "
             "optimizing cluster performance. For example, when using "
