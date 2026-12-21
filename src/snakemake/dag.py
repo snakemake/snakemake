@@ -3393,6 +3393,12 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         def add_local_file(f: Path):
             if f.is_relative_to(Path.cwd()):
                 files.add(str(f.relative_to(Path.cwd())))
+            else:
+                logger.warning(
+                    f"Local file {f} is not relative to the current working directory. "
+                    "It will not be present in remote jobs. "
+                    "Ensure that using rules are marked as localrule."
+                )
 
         for job in self.jobs:
             assert not job.is_group(), "bug: groups should not be yielded by DAG.jobs"
