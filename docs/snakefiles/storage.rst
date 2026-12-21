@@ -67,7 +67,7 @@ Local input/output files
 Despite using a default storage provider, you might have certain files in your workflow
 that still come from the local filesystem. Likewise, when importing a module while
 specifying a prefix (see :ref:`snakefiles-modules`), you might have some input files
-that come from outside the workflow. In either cases, you can use the ``local`` flag::
+that come from outside the workflow codebase. In either cases, you can use the ``local`` flag::
 
     rule example:
         input:
@@ -83,6 +83,8 @@ have specified (with the prefix prepended).
 
 Note that source paths (see :ref:`snakefiles-aux_source_files`) are also not mapped to the default storage provider.
 There is no need to additionally mark them as local.
+If the local file is within the workdir (or a subfolder thereof) and controlled via git, even executors running remotely will automatically get it.
+If it is outside of the workdir, you can mark the rule as ``localrule`` (see :ref:`snakefiles-local-rules`) so that its jobs are executed locally as well.
 
 Within the workflow
 ^^^^^^^^^^^^^^^^^^^
