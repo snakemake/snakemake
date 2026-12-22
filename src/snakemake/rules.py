@@ -756,7 +756,7 @@ class Rule(RuleInterface):
         incomplete_checkpoint_func=lambda e: None,
         allow_unpack=True,
         groupid=None,
-        non_derived_items: typing.List[typing.Any] = None,
+        non_derived_items: Namedlist | None = None,
     ):
         incomplete = False
         if aux_params is None:
@@ -833,6 +833,9 @@ class Rule(RuleInterface):
                 if not_iterable(item) or no_flattening:
                     item = [item]
                     is_iterable = False
+                is_non_derived = not is_derived and non_derived_items is not None
+                if is_non_derived:
+                    non_derived_start = len(non_derived_items)
                 for item_ in item:
                     if (
                         check_return_type
@@ -847,7 +850,7 @@ class Rule(RuleInterface):
 
                     concrete = concretize(item_, wildcards, from_callable, incomplete)
                     newitems.append(concrete)
-                    if not is_derived and non_derived_items is not None:
+                    if is_non_derived:
                         non_derived_items.append(concrete)
                     if mapping is not None:
                         mapping[concrete] = olditem
@@ -857,6 +860,14 @@ class Rule(RuleInterface):
                         name, start, end=len(newitems) if is_iterable else None
                     )
                     start = len(newitems)
+                    if is_non_derived:
+                        # keep the name, such that it can be stored together
+                        # with the value in the persistence metadata
+                        non_derived_items._set_name(
+                            name,
+                            non_derived_start,
+                            end=len(non_derived_items) if is_iterable else None,
+                        )
         return incomplete
 
     def expand_input(self, wildcards, groupid=None):
@@ -975,7 +986,7 @@ class Rule(RuleInterface):
         threads = lambda: job.resources._cores
 
         params = Params()
-        non_derived_params = []
+        non_derived_params = Params()
         try:
             # When applying wildcards to params, the return type need not be
             # a string, so the check is disabled.
