@@ -8,6 +8,7 @@ import sys
 import asyncio
 import tempfile
 import time
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -21,6 +22,8 @@ from snakemake.exceptions import LockException
 from snakemake.persistence import MetadataRecord
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 """Tests for snakemake.persistence — backup/restore, code caching,
 locking, and record format."""
@@ -349,6 +352,130 @@ def _make_dag_mock():
     dag = MagicMock()
     dag.workflow.execution_settings.latency_wait = 5
     return dag
+
+
+class TestDbContention:
+    def test_setup_retries_after_database_lock(self, tmp_path, monkeypatch):
+        import snakemake.persistence.db as db
+
+        monkeypatch.setattr(DbPersistence, "_get_busy_timeout", lambda self: 10)
+        db_file = tmp_path / "metadata.db"
+        DbPersistence(path=tmp_path / "first", db_url=f"sqlite:///{db_file}")
+        blocker = sqlite3.connect(db_file)
+        blocker.execute("BEGIN IMMEDIATE")
+        retries = []
+
+        def release_lock(delay):
+            retries.append(delay)
+            blocker.rollback()
+
+        monkeypatch.setattr(db.time, "sleep", release_lock)
+        try:
+            p = DbPersistence(path=tmp_path / "second", db_url=f"sqlite:///{db_file}")
+        finally:
+            blocker.close()
+        assert len(retries) == 1
+        p._write_record("out", MetadataRecord(rule="new"))
+        assert p._read_record("out").rule == "new"
+
+    def test_write_retries_after_database_lock(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(DbPersistence, "_get_busy_timeout", lambda self: 10)
+        p = DbPersistence(path=tmp_path)
+        p._write_record("out", MetadataRecord(rule="old"))
+        blocker = sqlite3.connect(tmp_path / "metadata.db")
+        blocker.execute("BEGIN IMMEDIATE")
+        errors = []
+
+        @event.listens_for(p.engine, "handle_error")
+        def release_lock(context):
+            if isinstance(context.original_exception, sqlite3.OperationalError):
+                errors.append(context.original_exception)
+                blocker.rollback()
+
+        try:
+            p._write_record("out", MetadataRecord(rule="new"))
+        finally:
+            blocker.close()
+        assert len(errors) == 1
+        assert p._read_record("out").rule == "new"
+
+    def test_write_propagates_lock_after_retry_deadline(self, tmp_path, monkeypatch):
+        import snakemake.persistence.db as db
+
+        monkeypatch.setattr(DbPersistence, "_get_busy_timeout", lambda self: 10)
+        monkeypatch.setattr(db, "SQLITE_RETRY_TIMEOUT", 0.03)
+        p = DbPersistence(path=tmp_path)
+        errors = []
+
+        @event.listens_for(p.engine, "handle_error")
+        def count_errors(context):
+            errors.append(context.original_exception)
+
+        with sqlite3.connect(tmp_path / "metadata.db") as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            with pytest.raises(OperationalError, match="database is locked"):
+                p._write_record("out", MetadataRecord(rule="new"))
+        assert len(errors) >= 2
+        assert p._read_record("out") is None
+
+    def test_commit_lock_rolls_back_before_retry(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(DbPersistence, "_get_busy_timeout", lambda self: 10)
+        p = DbPersistence(path=tmp_path)
+        p._write_record("out", MetadataRecord(rule="old"))
+        blocker = sqlite3.connect(tmp_path / "metadata.db")
+        blocker.execute("BEGIN")
+        blocker.execute("SELECT * FROM snakemake_metadata").fetchall()
+        errors = []
+
+        @event.listens_for(p.engine, "handle_error")
+        def release_lock(context):
+            if isinstance(context.original_exception, sqlite3.OperationalError):
+                errors.append(context.original_exception)
+                blocker.rollback()
+
+        try:
+            p._write_record("out", MetadataRecord(rule="new"))
+        finally:
+            blocker.close()
+        assert len(errors) == 1
+        assert p._read_record("out").rule == "new"
+
+    def test_unrelated_sql_errors_are_not_retried(self, tmp_path, monkeypatch):
+        import snakemake.persistence.db as db
+
+        p = DbPersistence(path=tmp_path)
+        with p.engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE snakemake_metadata")
+        errors = []
+
+        @event.listens_for(p.engine, "handle_error")
+        def count_errors(context):
+            errors.append(context.original_exception)
+
+        monkeypatch.setattr(db.time, "sleep", lambda delay: pytest.fail("retried"))
+        with pytest.raises(OperationalError, match="no such table"):
+            p._write_record("out", MetadataRecord(rule="new"))
+        assert len(errors) == 1
+
+    def test_lock_write_retries_with_generator(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(DbPersistence, "_get_busy_timeout", lambda self: 10)
+        p = DbPersistence(path=tmp_path)
+        blocker = sqlite3.connect(tmp_path / "metadata.db")
+        blocker.execute("BEGIN IMMEDIATE")
+        errors = []
+
+        @event.listens_for(p.engine, "handle_error")
+        def release_lock(context):
+            if isinstance(context.original_exception, sqlite3.OperationalError):
+                errors.append(context.original_exception)
+                blocker.rollback()
+
+        try:
+            p._write_locks("output", (key for key in ["a", "b"]))
+        finally:
+            blocker.close()
+        assert len(errors) == 1
+        assert set(p._read_locks()) == {("output", "a"), ("output", "b")}
 
 
 def _patch_get_key(persistence):

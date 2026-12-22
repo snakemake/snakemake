@@ -1,9 +1,12 @@
 import functools
 import os
+import random
+import sqlite3
 import time
 from collections import OrderedDict
+from contextlib import closing
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable, ParamSpec, TypeVar
 
 import psutil
 from sqlalchemy import (
@@ -18,11 +21,61 @@ from sqlalchemy.engine.url import make_url, URL
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import DeclarativeBase, Session
 from sqlmodel import SQLModel, Field
-import sqlite3
 
 from snakemake.persistence import MetadataRecord, PersistenceBase
 from snakemake.logging import logger
 import snakemake.exceptions
+
+SQLITE_RETRY_TIMEOUT = 60
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _retry_sqlite_busy(func: Callable[_P, _T]) -> Callable[_P, _T]:
+    # The busy timeout only waits for a lock; it cannot resolve a deadlock between
+    # readers upgrading to writers. SQLite may return SQLITE_BUSY immediately so
+    # that one transaction can release its read lock and the other can commit.
+    # Contention can also outlast the timeout on a busy network filesystem.
+    # Retry the whole operation after rollback to release locks and read fresh state.
+    # After the first lock error, retry for 60 seconds with exponential backoff:
+    # start at 50-100 ms, double the range up to 500-1000 ms, and cap sleep at
+    # the deadline. Each attempt can also wait for SQLite's busy timeout, so the
+    # final attempt may finish after the deadline. If it fails, propagate the error.
+    @functools.wraps(func)
+    def wrapped(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        deadline = None
+        delay = 0.1
+        warned = False
+        while True:
+            try:
+                return func(*args, **kwargs)
+            except (OperationalError, sqlite3.OperationalError) as error:
+                original = error.orig if isinstance(error, OperationalError) else error
+                code = getattr(original, "sqlite_errorcode", None)
+                if (
+                    not isinstance(original, sqlite3.OperationalError)
+                    or code is None
+                    or code & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                ):
+                    # propagate the error if it is not a lock-related SQLite error
+                    raise
+                if deadline is None:
+                    deadline = time.monotonic() + SQLITE_RETRY_TIMEOUT
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    # propagate the error after the retry deadline has passed
+                    raise
+                if not warned:
+                    logger.warning(
+                        "SQLite metadata database is locked; retrying the operation."
+                    )
+                    warned = True
+                # Exponential backoff with jitter reduces synchronized retries;
+                # cap the sleep at the remaining retry window.
+                time.sleep(min(random.uniform(delay / 2, delay), remaining))
+                delay = min(delay * 2, 1.0)
+
+    return wrapped
 
 
 class SettingsORM(SQLModel, table=True):
@@ -76,6 +129,7 @@ class DbPersistence(PersistenceBase):
 
         self._setup_database(db_url)
 
+    @_retry_sqlite_busy
     def _setup_database(self, db_url: str | None) -> None:
         """Sets up the database connection and schema."""
 
@@ -84,14 +138,19 @@ class DbPersistence(PersistenceBase):
             db_url = f"sqlite:///{self.path / 'metadata.db'}"
 
         parsed_url = make_url(db_url)
-        is_network_fs = self._check_network_fs(parsed_url)
         busy_timeout = self._get_busy_timeout()
+        is_network_fs = self._check_network_fs(parsed_url, busy_timeout)
 
         self.engine = create_engine(db_url)
         self._attach_sqlite_pragmas(is_network_fs, busy_timeout)
 
-        SQLModel.metadata.create_all(self.engine)
-        self._migrate_schema()
+        try:
+            SQLModel.metadata.create_all(self.engine)
+            self._migrate_schema()
+        except Exception:
+            # Release pooled connections before retrying setup with a new engine.
+            self.engine.dispose()
+            raise
 
     def _migrate_schema(self) -> None:
         """
@@ -125,7 +184,7 @@ class DbPersistence(PersistenceBase):
 
             ensure_column("software", "JSON")  # added in #3339
 
-    def _check_network_fs(self, parsed_url: URL) -> bool:
+    def _check_network_fs(self, parsed_url: URL, busy_timeout: int) -> bool:
         """
         Determines if the sqlite DB is on a network FS, caching the result in the DB.
         Tries looking up the result in the snakemake_persistence_db_settings table,
@@ -140,7 +199,12 @@ class DbPersistence(PersistenceBase):
             return False
 
         # raw connection to avoid PRAGMA chicken-vs-egg problems
-        with sqlite3.connect(sqlite_db_path) as conn:
+        with (
+            closing(
+                sqlite3.connect(sqlite_db_path, timeout=busy_timeout / 1000)
+            ) as conn,
+            conn,
+        ):
             cursor = conn.cursor()
             cursor.execute(
                 "CREATE TABLE IF NOT EXISTS snakemake_persistence_db_settings "
@@ -182,6 +246,7 @@ class DbPersistence(PersistenceBase):
         @event.listens_for(self.engine, "connect")
         def set_sqlite_pragma(dbapi_connection, connection_record):
             cursor = dbapi_connection.cursor()
+            cursor.execute(f"PRAGMA busy_timeout={busy_timeout}")
 
             if is_network_fs:
                 cursor.execute("PRAGMA journal_mode=PERSIST")
@@ -192,7 +257,6 @@ class DbPersistence(PersistenceBase):
                 cursor.execute("PRAGMA journal_mode=TRUNCATE")
                 cursor.execute("PRAGMA synchronous=NORMAL")
 
-            cursor.execute(f"PRAGMA busy_timeout={busy_timeout}")
             cursor.close()
 
     def _clear_cache(self) -> None:
@@ -201,6 +265,7 @@ class DbPersistence(PersistenceBase):
     def _invalidate_cache(self, key: str) -> None:
         self._metadata_cache.pop(key, None)
 
+    @_retry_sqlite_busy
     def _read_record(self, key: str) -> MetadataRecord | None:
         if key in self._metadata_cache:
             self._metadata_cache.move_to_end(key)
@@ -218,6 +283,7 @@ class DbPersistence(PersistenceBase):
 
             return record_
 
+    @_retry_sqlite_busy
     def _write_record(self, key: str, record: MetadataRecord) -> None:
         self._invalidate_cache(key)
         with Session(self.engine) as session:
@@ -232,6 +298,7 @@ class DbPersistence(PersistenceBase):
             session.add(orm_record)
             session.commit()
 
+    @_retry_sqlite_busy
     def _delete_record(self, key: str) -> bool:
         self._invalidate_cache(key)
         with Session(self.engine) as session:
@@ -241,6 +308,7 @@ class DbPersistence(PersistenceBase):
                 return True
         return False
 
+    @_retry_sqlite_busy
     def _mark_incomplete(self, key: str, external_jobid: str | None) -> None:
         self._invalidate_cache(key)
         with Session(self.engine) as session:
@@ -257,6 +325,7 @@ class DbPersistence(PersistenceBase):
         record = self._read_record(key)
         return record.starttime if record else None
 
+    @_retry_sqlite_busy
     def _unmark_incomplete(self, key: str) -> None:
         self._invalidate_cache(key)
         with Session(self.engine) as session:
@@ -277,7 +346,11 @@ class DbPersistence(PersistenceBase):
             yield keys_list[i : i + size]
 
     def _filter_incomplete_keys(self, keys: Iterable[str]) -> set[str]:
-        if not (keys_list := list(keys)):
+        return self._filter_incomplete_keys_list(list(keys))
+
+    @_retry_sqlite_busy
+    def _filter_incomplete_keys_list(self, keys_list: list[str]) -> set[str]:
+        if not keys_list:
             return set()
 
         result = set()
@@ -292,7 +365,11 @@ class DbPersistence(PersistenceBase):
         return result
 
     def _get_external_jobids(self, keys: Iterable[str]) -> set[str]:
-        if not (keys_list := list(keys)):
+        return self._get_external_jobids_list(list(keys))
+
+    @_retry_sqlite_busy
+    def _get_external_jobids_list(self, keys_list: list[str]) -> set[str]:
+        if not keys_list:
             return set()
 
         result = set()
@@ -306,6 +383,7 @@ class DbPersistence(PersistenceBase):
                 result.update(session.scalars(stmt).all())
         return result
 
+    @_retry_sqlite_busy
     def _read_locks(self) -> Iterable[tuple[str, str]]:
         with Session(self.engine) as session:
             stmt = select(LockORM).where(LockORM.namespace == self.namespace)
@@ -314,7 +392,11 @@ class DbPersistence(PersistenceBase):
             ]
 
     def _write_locks(self, lock_type: str, keys: Iterable[str]) -> None:
-        if not (keys_list := list(set(keys))):
+        self._write_locks_list(lock_type, list(set(keys)))
+
+    @_retry_sqlite_busy
+    def _write_locks_list(self, lock_type: str, keys_list: list[str]) -> None:
+        if not keys_list:
             return
 
         with Session(self.engine) as session:
@@ -330,6 +412,7 @@ class DbPersistence(PersistenceBase):
                 session.rollback()
                 raise snakemake.exceptions.LockException() from e
 
+    @_retry_sqlite_busy
     def _delete_locks(self) -> None:
         with Session(self.engine) as session:
             session.execute(delete(LockORM).where(LockORM.namespace == self.namespace))

@@ -30,6 +30,8 @@ By default, snakemake automatically detects if the database is located on a netw
 If a non-network filesystem is detected, snakemake uses: ``PRAGMA synchronous=NORMAL`` and ``PRAGMA journal_mode=TRUNCATE``.
 
 By default, we configure a ``PRAGMA busy_timeout={max(10s, latency_wait)}`` (so 10 seconds by default, or the value of ``latency_wait`` if it is higher) to mitigate locking issues with SQLite.
+If SQLite still reports a busy or locked database, Snakemake retries the whole database operation with backoff for up to 60 seconds after the first error.
+Each attempt can also wait for the configured busy timeout; if contention persists, Snakemake reports the database error.
 
 This may or may not be a problem depending on your specific infrastructure.
 If you encounter issues with sqlite, consider using a dedicated database server (like PostgreSQL or MySQL) instead.
