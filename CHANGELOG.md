@@ -1,6 +1,89 @@
 # Changelog
 
 
+## [10.0.0](https://github.com/snakemake/snakemake/compare/v9.27.0...v10.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* change lookup return value when one col selected ([#4009](https://github.com/snakemake/snakemake/issues/4009))
+* generic software deployment plugin support ([#3339](https://github.com/snakemake/snakemake/issues/3339))
+
+### Features
+
+* add ability to deploy workflow runtime and plugin dependencies on the fly ([#4182](https://github.com/snakemake/snakemake/issues/4182)) ([93365f0](https://github.com/snakemake/snakemake/commit/93365f0891b2bc287bbd233750c58749be9f49d5))
+* add flag to update with-pkgs dependency specifications ([#4437](https://github.com/snakemake/snakemake/issues/4437)) ([aace380](https://github.com/snakemake/snakemake/commit/aace38012301e5715cc9252453d1a573a451a031))
+* add scalar argument for lookup helper function, allowing to return just a single scalar item (initial implementation by @GaspardR) ([#4434](https://github.com/snakemake/snakemake/issues/4434)) ([2bbe3d3](https://github.com/snakemake/snakemake/commit/2bbe3d354de091f8ed72c3733723495dcff557d7))
+* expose iofile access_pattern to plugins via AnnotatedStringInterface ([#4337](https://github.com/snakemake/snakemake/issues/4337)) ([4523356](https://github.com/snakemake/snakemake/commit/4523356973a83aa237a121717ee81dd2e09175da))
+* generic software deployment plugin support ([#3339](https://github.com/snakemake/snakemake/issues/3339)) ([91763d6](https://github.com/snakemake/snakemake/commit/91763d644db0a6051c40014fa8ffad340f7d39a0))
+* optionally cleanup software deployment cache afer run ([#4377](https://github.com/snakemake/snakemake/issues/4377)) ([c66b64f](https://github.com/snakemake/snakemake/commit/c66b64f95dad650be3bc4aba1cad51b878e730cc))
+
+
+### Bug Fixes
+
+* accept fractional job counts and ms unit in --max-jobs-per-timespan ([#4361](https://github.com/snakemake/snakemake/issues/4361)) ([0803f45](https://github.com/snakemake/snakemake/commit/0803f45efea30e7e81ee3790e0f89b68bae9b80a))
+* add better none handling to branch ([#4031](https://github.com/snakemake/snakemake/issues/4031)) ([2381fc7](https://github.com/snakemake/snakemake/commit/2381fc74c47e9a0acba327a3a50b158b33a2c181))
+* add retries to git repo cloning for source files, fix race-condition avoidance during git repo cloning ([#4400](https://github.com/snakemake/snakemake/issues/4400)) ([d7fa295](https://github.com/snakemake/snakemake/commit/d7fa295aa7e81054520fe51f2d8c948b55a59efd))
+* add the software column to 9.x metadata databases in the db backend ([#4359](https://github.com/snakemake/snakemake/issues/4359)) ([87f0efb](https://github.com/snakemake/snakemake/commit/87f0efb0d515b3575a86ddffa0487fb71f50380f))
+* allow size resource callables to return None ([#4395](https://github.com/snakemake/snakemake/issues/4395)) ([d680a72](https://github.com/snakemake/snakemake/commit/d680a721e3d992ddb26edf0d27ea19f32022190c))
+* apply --consider-ancient to input items that are lists ([7cdc5a1](https://github.com/snakemake/snakemake/commit/7cdc5a1bff156b6c12cd15a85d5c7896d0cc6c08))
+* apply flags on rules.X.output only in the rule that sets them; fix handling of lists in combination with ancient marker ([#4415](https://github.com/snakemake/snakemake/issues/4415)) ([7cdc5a1](https://github.com/snakemake/snakemake/commit/7cdc5a1bff156b6c12cd15a85d5c7896d0cc6c08))
+* bump software deployment interface and conda plugin ([459b402](https://github.com/snakemake/snakemake/commit/459b40235b50bd3abb897e95ac69363544d12821))
+* canonicalize pandas NA values to None ([#4389](https://github.com/snakemake/snakemake/issues/4389)) ([619fa24](https://github.com/snakemake/snakemake/commit/619fa242b231f31a17989f513db2f355ea9d8ab7))
+* change lookup return value when one col selected ([#4009](https://github.com/snakemake/snakemake/issues/4009)) ([dc78b63](https://github.com/snakemake/snakemake/commit/dc78b634899f8224447b00e0cf34eaf9d7e9d8cd))
+* correct type for software field in reports ([#4378](https://github.com/snakemake/snakemake/issues/4378)) ([c112eca](https://github.com/snakemake/snakemake/commit/c112eca9e74ad1df11b15a89cca0e7e9f52a478b))
+* deploy and cache software envs in within-first order ([#4383](https://github.com/snakemake/snakemake/issues/4383)) ([aa42662](https://github.com/snakemake/snakemake/commit/aa4266266f788d4c3119405b7de944ad27c8e152))
+* do not try to store pipes, service or nodelocal outputs in remote storage; ensure that threads are properly passed to scripts and wrappers (10.0a regression); ensure that output files are only uploaded once to remote storage ([#4445](https://github.com/snakemake/snakemake/issues/4445)) ([e405264](https://github.com/snakemake/snakemake/commit/e4052643f88249295c32d571dac411d8c895a48a))
+* ensure that group job modification invalidates cached lazy attributes ([82a03b3](https://github.com/snakemake/snakemake/commit/82a03b30968541342c15cb82246b0e5402a23afb))
+* ensure that jobs in groups always have their full params and resources available before actually running ([#4451](https://github.com/snakemake/snakemake/issues/4451)) ([d572181](https://github.com/snakemake/snakemake/commit/d572181f32a140ac0a54c7813418bd5eee1d6587))
+* fix discovery of uv exec for --with-pkgs ([#4374](https://github.com/snakemake/snakemake/issues/4374)) ([9e1f43d](https://github.com/snakemake/snakemake/commit/9e1f43d89a5cb21c5dc7da251e15d91fe5b8f300))
+* fix software deployment with local jobs; do not auto-infer jobs as local if they have a local input file, instead ensure local input files that are given to executor; various robustness fixes for persistence and git source handling ([#4453](https://github.com/snakemake/snakemake/issues/4453)) ([4bea323](https://github.com/snakemake/snakemake/commit/4bea323113c0037a06e6d1a4d887e023c51c1bc3))
+* fixes and improvements for --with-pkgs and --workflow-with-pkgs ([#4375](https://github.com/snakemake/snakemake/issues/4375)) ([0295163](https://github.com/snakemake/snakemake/commit/0295163a2238a2c6eac9d73e00d4d24f289356df))
+* forward --notemp to spawned jobs ([#4363](https://github.com/snakemake/snakemake/issues/4363)) ([c709aa7](https://github.com/snakemake/snakemake/commit/c709aa74c82079bda6776d446dfc201a48e03892))
+* handle braces in --set-resources expressions ([#4417](https://github.com/snakemake/snakemake/issues/4417)) ([aecbb1d](https://github.com/snakemake/snakemake/commit/aecbb1d17cef82e2902748c624dd9f0d82a3eeca))
+* handle getpass.getuser() failure in workflow info header ([#4322](https://github.com/snakemake/snakemake/issues/4322)) ([5bf5e21](https://github.com/snakemake/snakemake/commit/5bf5e21b0d0e7e65e247c1f2c61c1a4f74a1a752))
+* honour the workdir: directive when placing .snakemake/log ([#4432](https://github.com/snakemake/snakemake/issues/4432)) ([3d97b16](https://github.com/snakemake/snakemake/commit/3d97b16e93a664d3390403995de803c0f99f0b8f))
+* improved, more robust, and more version agnostic serialization of params for passing them to scripts, wrappers, and notebooks ([#4385](https://github.com/snakemake/snakemake/issues/4385)) ([6452b2c](https://github.com/snakemake/snakemake/commit/6452b2c6f78462b728a7b2351e44b658cb61a65a))
+* invalidate local storage cache after sanitizing outputs ([#4386](https://github.com/snakemake/snakemake/issues/4386)) ([374d773](https://github.com/snakemake/snakemake/commit/374d77344938b28699bfee4b9975908c038c995d))
+* keep incomplete markers of failed jobs with --keep-incomplete ([#4403](https://github.com/snakemake/snakemake/issues/4403)) ([15c9ee1](https://github.com/snakemake/snakemake/commit/15c9ee16dfd9497fffbc9750f12c22bee97ea1af))
+* keep snakemake.params and makedirs working in scripts with Python &lt; 3.11 ([#4357](https://github.com/snakemake/snakemake/issues/4357)) ([21d804c](https://github.com/snakemake/snakemake/commit/21d804ca040e8f355713342bca56884bdf465ea2))
+* only remove own lock files when a run finishes ([#4414](https://github.com/snakemake/snakemake/issues/4414)) ([96f5e41](https://github.com/snakemake/snakemake/commit/96f5e41e3311dee73ce453be83cc6ca19b9a4496))
+* only run uv when runtime packages are requested ([#4430](https://github.com/snakemake/snakemake/issues/4430)) ([87e7e2a](https://github.com/snakemake/snakemake/commit/87e7e2ada669064930aaf59b4cbc0700db2e1344))
+* only try to uninstall old packages from --with-pkgs if there are any ([318cce3](https://github.com/snakemake/snakemake/commit/318cce32a10393e6b8d560da7c15992d68dec0dd))
+* preserve exact bytes of source files fetched from git ([#4387](https://github.com/snakemake/snakemake/issues/4387)) ([ee6d9c8](https://github.com/snakemake/snakemake/commit/ee6d9c8e4b173d1d81c7653b05841f381fd25662))
+* prevent scheduler reevaluation timers from accumulating ([#4372](https://github.com/snakemake/snakemake/issues/4372)) ([0ec2a07](https://github.com/snakemake/snakemake/commit/0ec2a0797c1dca2c7c38699fc9d6578db02f6c89))
+* properly close coroutine in input functions if evaluation fails because of nested async runners ([#4388](https://github.com/snakemake/snakemake/issues/4388)) ([80ec121](https://github.com/snakemake/snakemake/commit/80ec121c2af088b8fc9ffcec9b45eefe9de54ec9))
+* report correct line numbers for syntax errors found while parsing a Snakefile ([#4347](https://github.com/snakemake/snakemake/issues/4347)) ([9e4ca0a](https://github.com/snakemake/snakemake/commit/9e4ca0ae4d550802fda665356692079a8654b33f))
+* require snakemake-interface-common 1.24.1 for list settings ([#4384](https://github.com/snakemake/snakemake/issues/4384)) ([a19b06c](https://github.com/snakemake/snakemake/commit/a19b06c4ea75e431a11f561928886319740ca308))
+* require yte 1.9.5 ([6eac1d7](https://github.com/snakemake/snakemake/commit/6eac1d73eb61ddff42481b177af3b8a0819bf263))
+* respect --allowed-rules in workflows with checkpoints ([#4340](https://github.com/snakemake/snakemake/issues/4340)) ([0814e2d](https://github.com/snakemake/snakemake/commit/0814e2dcbe807066aad7aed4304ba05ac5513a2d))
+* respect rule pathvars in storage paths and multiext caches ([#4369](https://github.com/snakemake/snakemake/issues/4369)) ([73904bb](https://github.com/snakemake/snakemake/commit/73904bbdebbd7c2a35ecb8957424c044af516bcb))
+* restore behavior that profiles are not loaded in remote or subprocess jobs (temporal bug in the dev branch, not in a stable release; their relevant settings are passed on explicitly from the main process in spawn_jobs.py) ([#4443](https://github.com/snakemake/snakemake/issues/4443)) ([022a2f1](https://github.com/snakemake/snakemake/commit/022a2f1cb83c7d5329faa3c9186571fd2c2417f2))
+* skip jobs with missing outputs and pass --config values in generated unit tests ([#4433](https://github.com/snakemake/snakemake/issues/4433)) ([88dbc87](https://github.com/snakemake/snakemake/commit/88dbc87de8ec414e8a876bcaeaaf8628ea34b9f1))
+* skip snakemake when determining runtime dependencies ([#4435](https://github.com/snakemake/snakemake/issues/4435)) ([de54633](https://github.com/snakemake/snakemake/commit/de54633ee316f6855b618ff2a271b52211d75c96))
+* stabilize group id selection and defer service consumer check for group-local services ([#4425](https://github.com/snakemake/snakemake/issues/4425)) ([22caa7e](https://github.com/snakemake/snakemake/commit/22caa7e62697b244fc9a77aef3a7136d1e5226c6))
+* upon preparsing of command line arguments, do not yet handle ---help and wait until the full args are parsed ([#4399](https://github.com/snakemake/snakemake/issues/4399)) ([d8528b7](https://github.com/snakemake/snakemake/commit/d8528b75c79433cb166713d3c3329513bff208b1))
+* use lock file so that deployments from simultaneous processes do not interfere each other ([#4393](https://github.com/snakemake/snakemake/issues/4393)) ([4426b06](https://github.com/snakemake/snakemake/commit/4426b06f82f60f408b248dff73492f4ad5e52e69))
+
+
+### Performance Improvements
+
+* cache input sizes between scheduling rounds ([#4370](https://github.com/snakemake/snakemake/issues/4370)) ([86c3113](https://github.com/snakemake/snakemake/commit/86c31130239381055fea37fe0c369c6775cb75c3))
+* compute input checksums once per job when storing metadata ([#4365](https://github.com/snakemake/snakemake/issues/4365)) ([c69d17d](https://github.com/snakemake/snakemake/commit/c69d17dbf02feed121cb38d3e47f6c54c3e8127d))
+* correctly propagate inventory instruction in recursive DAG construction ([#4342](https://github.com/snakemake/snakemake/issues/4342)) ([1c67a66](https://github.com/snakemake/snakemake/commit/1c67a66cbe14bbb91fa54c960c4e26d8de2b171f))
+* reduce stat calls when checking output mtimes of finished jobs ([#4373](https://github.com/snakemake/snakemake/issues/4373)) ([1b7538b](https://github.com/snakemake/snakemake/commit/1b7538b239975b220c97157eabca920f95d3c666))
+
+
+### Documentation
+
+* Add faq section on resource definition priorization ([#4081](https://github.com/snakemake/snakemake/issues/4081)) ([f78d99b](https://github.com/snakemake/snakemake/commit/f78d99ba1ee54cb92e98349fce5a53f0c0783d6a))
+* document the minimum Pixi version for contributors ([#4346](https://github.com/snakemake/snakemake/issues/4346)) ([6acc649](https://github.com/snakemake/snakemake/commit/6acc64995b9c80ba6a553252d055980dfa89c394))
+* escape pyproject values in the substitution prolog ([#4371](https://github.com/snakemake/snakemake/issues/4371)) ([e2ad766](https://github.com/snakemake/snakemake/commit/e2ad766bdde2d635f76108ced7a151e1e4ed916f))
+* mention lookup function breaking change ([235db2e](https://github.com/snakemake/snakemake/commit/235db2e36d6a87ca0ce7104248337e90863c8674))
+* Replace Gitpod with GitHub Codespaces in tutorial setup ([#4398](https://github.com/snakemake/snakemake/issues/4398)) ([5769234](https://github.com/snakemake/snakemake/commit/5769234f2534fbf497cb711e341c5061590a2812))
+* retrieve values from pyproject ([#4367](https://github.com/snakemake/snakemake/issues/4367)) ([184ad19](https://github.com/snakemake/snakemake/commit/184ad191db1b5517fa98139d0597453f241be781))
+* updates for the additional features section of the tutorial ([#4394](https://github.com/snakemake/snakemake/issues/4394)) ([6d007cf](https://github.com/snakemake/snakemake/commit/6d007cf012b0d4dfb80d3a7a21c2cd39bec8f7c8))
+
 ## [9.27.0](https://github.com/snakemake/snakemake/compare/v9.26.1...v9.27.0) (2026-09-11)
 
 
