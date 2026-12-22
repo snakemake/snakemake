@@ -327,6 +327,65 @@ def _bare_clone_into(to_path, **kwargs):
     git.Repo.init(to_path, bare=True).close()
 
 
+@pytest.mark.parametrize("invalid_cache", [False, True], ids=["new", "invalid"])
+def test_hosted_git_repo_initial_clone(git_repo, tmp_path, invalid_cache):
+    cache_path = tmp_path / "cache"
+    repo_clone = cache_path / "github.com" / "owner" / "repo"
+    if invalid_cache:
+        repo_clone.mkdir(parents=True)
+        (repo_clone / "stale").write_text("not a git repository")
+        with pytest.raises(git.InvalidGitRepositoryError):
+            git.Repo(repo_clone)
+
+    clone_from = git.Repo.clone_from
+
+    def clone_local(_url, to_path, bare):
+        clone_from(git_repo.working_dir, to_path=to_path, bare=bare).close()
+
+    with patch.object(git.Repo, "clone_from", side_effect=clone_local) as clone:
+        hosted_repo = HostedGitRepo("owner/repo", cache_path, "", "github.com")
+
+    clone.assert_called_once()
+    assert clone.call_args.args == ("https://github.com/owner/repo",)
+    assert clone.call_args.kwargs["bare"] is True
+    assert Path(clone.call_args.kwargs["to_path"]).parent == repo_clone.parent
+    assert hosted_repo.repo.bare
+    assert (
+        hosted_repo.repo.git.execute(
+            ["git", f"--git-dir={repo_clone}", "rev-parse", "HEAD"]
+        )
+        == git_repo.head.commit.hexsha
+    )
+    assert not hosted_repo._existed_before
+    assert hosted_repo._fetched
+    assert not (repo_clone / "stale").exists()
+    assert list(repo_clone.parent.iterdir()) == [repo_clone]
+    hosted_repo.repo.close()
+
+
+def test_hosted_git_repo_reuses_existing_clone(git_repo, tmp_path):
+    cache_path = tmp_path / "cache"
+    repo_clone = cache_path / "github.com" / "owner" / "repo"
+    git.Repo.clone_from(git_repo.working_dir, repo_clone, bare=True).close()
+    (repo_clone / "existing").touch()
+
+    with patch.object(git.Repo, "clone_from") as clone:
+        hosted_repo = HostedGitRepo("owner/repo", cache_path, "", "github.com")
+
+    clone.assert_not_called()
+    assert (repo_clone / "existing").exists()
+    assert hosted_repo.repo.bare
+    assert (
+        hosted_repo.repo.git.execute(
+            ["git", f"--git-dir={repo_clone}", "rev-parse", "HEAD"]
+        )
+        == git_repo.head.commit.hexsha
+    )
+    assert hosted_repo._existed_before
+    assert not hosted_repo._fetched
+    hosted_repo.repo.close()
+
+
 def test_hosted_git_repo_clone_lost_race(tmp_path):
     cache_path = tmp_path / "cache"
     repo_clone = cache_path / "github.com" / "owner" / "repo"
