@@ -331,9 +331,13 @@ class HostedGitRepo:
                 self._repo = Repo(self.repo_clone)
             except InvalidGitRepositoryError:
                 # atomic move
-                os.rename(self.repo_clone, f"{self.repo_clone}.dirty")
+                try:
+                    os.rename(self.repo_clone, f"{self.repo_clone}.dirty")
+                    shutil.rmtree(f"{self.repo_clone}.dirty", ignore_errors=True)
+                except OSError:
+                    # another process has moved and removed the directory
+                    pass
                 # cleanup
-                shutil.rmtree(f"{self.repo_clone}.dirty", ignore_errors=True)
                 self._init_repo()
         else:
             self._init_repo()
