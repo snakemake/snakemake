@@ -3366,19 +3366,12 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         def norm_rule_relpath(f, rule):
             if not os.path.isabs(f):
                 f = rule.basedir.join(f)
-            return Path(os.path.relpath(f))
+            return Path(f)
 
         # get registered sources
         for f in self.workflow.included:
             f = local_path(f)
             if f:
-                try:
-                    f = os.path.relpath(f)
-                except ValueError:
-                    if ON_WINDOWS:
-                        pass  # relpath doesn't work on win if files are on different drive
-                    else:
-                        raise
                 add_file_with_size_limit(f)
 
         for rule in self.workflow.rules:
