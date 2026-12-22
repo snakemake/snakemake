@@ -324,16 +324,17 @@ class HostedGitRepo:
         self.repo_name: str = repo
 
         self.repo_clone = cache_path / host / repo
-
-        self._existed_before = self.repo_clone.exists()
         self._fetched = False
 
-        if self._existed_before:
+        if self.repo_clone.exists():
             try:
                 self._repo = Repo(self.repo_clone)
             except InvalidGitRepositoryError:
-                shutil.rmtree(self.repo_clone)
-                self._existed_before = False
+                # atomic move
+                tmpdir = Path(tempfile.mkdtemp(prefix=f"{self.repo_clone}.dirty."))
+                os.rename(self.repo_clone, tmpdir / "repo")
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                # cleanup
                 self._init_repo()
         else:
             self._init_repo()
