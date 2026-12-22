@@ -3391,17 +3391,6 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     for f in files
                 )
 
-        def add_local_file(f: Path):
-            f = f.absolute()
-            if f.is_relative_to(Path.cwd()):
-                files.add(str(f.relative_to(Path.cwd())))
-            else:
-                logger.warning(
-                    f"Local file {f} is not relative to the current working directory. "
-                    "It will not be present in remote jobs. "
-                    "Ensure that using rules are marked as localrule."
-                )
-
         for job in self.jobs:
             assert not job.is_group(), "bug: groups should not be yielded by DAG.jobs"
             if job.software_env_spec:
@@ -3414,12 +3403,14 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             for f in job.input:
                 if is_flagged(f, "local") and (f := Path(f)).exists():
                     # no size limit for local input files
-                    if f.is_dir():
-                        for subfile in f.rglob("*"):
-                            if subfile.is_file():
-                                add_local_file(subfile)
+                    if (f := f.absolute()).is_relative_to(Path.cwd()):
+                        files.add(f.relative_to(Path.cwd()))
                     else:
-                        add_local_file(f)
+                        logger.warning(
+                            f"Local file {f} is not relative to the current working directory. "
+                            "It will not be present in remote jobs. "
+                            "Ensure that using rules are marked as localrule."
+                        )
                 # TODO handle sourcecache_entry files as well?
 
         for f in self.workflow.configfiles:
