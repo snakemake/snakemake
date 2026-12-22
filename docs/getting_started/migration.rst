@@ -17,7 +17,7 @@ Migrating to Snakemake 10
 Workflow definitions
 ^^^^^^^^^^^^^^^^^^^^
 
-* Input files marked as ``local`` no longer cause the respective rule to be considered ``local``. For this, one instead has to explicitly mark the rule itself as ``localrule`` (see :ref:`snakefiles-local-rules`). The reason is that executors automatically pass also local files to the remote job if they are controlled via git, thus making local exection of such jobs unnecessary. If still needed, making it explicit is also more transparent to the user.
+* Input files marked as ``local`` no longer cause the respective rule to be considered ``local``. For this, one instead has to explicitly mark the rule itself as ``localrule`` (see :ref:`snakefiles-local-rules`). The reason is that executors automatically pass also local files to the remote job if they are controlled via git, thus making local execution of such jobs unnecessary. If still needed, making it explicit is also more transparent to the user.
 
 Migrating to Snakemake 9
 ------------------------
