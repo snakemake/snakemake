@@ -315,9 +315,10 @@ class HostedGitRepo:
         auth: str,
         host: str,
     ):
-        from git import Repo
+        from git import Repo, InvalidGitRepositoryError
 
-        repo_url = f"https://{auth}{host}/{repo}"
+        self.repo_url = f"https://{auth}{host}/{repo}"
+        self.auth = auth
 
         self.host: str = host
         self.repo_name: str = repo
@@ -328,15 +329,24 @@ class HostedGitRepo:
         self._fetched = False
 
         if self._existed_before:
-            self._repo = Repo(self.repo_clone)
+            try:
+                self._repo = Repo(self.repo_clone)
+            except InvalidGitRepositoryError:
+                shutil.rmtree(self.repo_clone)
+                self._existed_before = False
+                self._init_repo()
         else:
-            # lock-free cloning of the repository
-            logger.info(f"Cloning {host}/{repo} to {self.repo_clone}")
-            self.repo_clone.parent.mkdir(parents=True, exist_ok=True)
-            self._clone(repo_url, auth)
-            self._fetched = True
+            self._init_repo()
 
-            self._repo = Repo(self.repo_clone)
+    def _init_repo(self) -> None:
+        from git import Repo
+
+        # lock-free cloning of the repository
+        logger.info(f"Cloning {self.host}/{self.repo_name} to {self.repo_clone}")
+        self.repo_clone.parent.mkdir(parents=True, exist_ok=True)
+        self._clone(self.repo_url, self.auth)
+        self._fetched = True
+        self._repo = Repo(self.repo_clone)
 
     @retry(
         wait=wait_exponential(multiplier=2, min=3),

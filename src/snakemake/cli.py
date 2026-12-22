@@ -1593,15 +1593,18 @@ def get_argument_parser(
             help="Set assumptions on shared filesystem for non-local "
             "workflow execution. To disable any sharing via the filesystem, "
             "specify `none`. "
+            "Software environments for local jobs are deployed locally even when "
+            "`software-deployment` is not shared. "
             "Usually, the executor plugin sets this to a correct "
             "default. However, sometimes it is worth tuning this setting, e.g. for "
             "optimizing cluster performance. For example, when using "
             "`--default-storage-provider fs` together with a cluster executor like "
             "slurm, you might want to set "
-            "`--shared-fs-usage persistence software-deployment sources source-cache`, "
-            "such that software deployment and data provenance will be handled by NFS "
-            "but input and output files will be handled exclusively by the storage "
-            "provider.",
+            "`--shared-fs-usage software-deployment-cache sources source-cache`, "
+            "such that software deployment package caching and source code will be handled by NFS "
+            "but input and output will be handled by the storage "
+            "provider and software packages can be unpacked to local disks (combine "
+            "this with the diverse prefix options for local storage and software deployment).",
         )
         group_behavior.add_argument(
             "--scheduler-greediness",

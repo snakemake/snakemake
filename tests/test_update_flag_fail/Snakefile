@@ -1,4 +1,10 @@
+import os
+
+
+# ensure that in.txt is newer than the existing test.txt by setting both times explicitly
 shell("date > in.txt")
+os.utime("test.txt", (1000000000, 1000000000))
+os.utime("in.txt", (1000000010, 1000000010))
 
 
 rule a:

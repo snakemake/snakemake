@@ -11,7 +11,7 @@ import threading
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import flufl.lock._lockfile as flufl_lockfile
 import pytest
@@ -91,8 +91,8 @@ def _make_manager(latency_wait: int = 0, dryrun: bool = False):
     return SoftwareDeploymentManager(workflow)
 
 
-def _job(env):
-    return SimpleNamespace(software_env=env)
+def _job(env, is_local=False):
+    return SimpleNamespace(software_env=env, is_local=is_local)
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +126,90 @@ def test_new_env_is_deployed(env):
     assert sorted(env.deployment_path.parent.iterdir()) == sorted(
         [env.deployment_path, get_deployment_done_file(env)]
     )
+
+
+@pytest.mark.parametrize(
+    "shared_fs_usage, remote_exec, deploy, local_count, remote_count",
+    [
+        (set(), False, True, 1, 0),
+        ({SharedFSUsage.SOFTWARE_DEPLOYMENT_CACHE}, False, True, 1, 0),
+        ({SharedFSUsage.SOFTWARE_DEPLOYMENT}, False, True, 1, 1),
+        (set(), True, True, 1, 1),
+        (set(), False, False, 0, 0),
+    ],
+)
+def test_prepare_envs_respects_local_jobs(
+    tmp_path, shared_fs_usage, remote_exec, deploy, local_count, remote_count
+):
+    manager = _make_manager()
+    manager.workflow.storage_settings.shared_fs_usage = shared_fs_usage
+    manager.workflow.remote_exec = remote_exec
+    local_env = FakeEnv(tmp_path / "local")
+    remote_env = FakeEnv(tmp_path / "remote")
+    local_env.deployment_path.parent.mkdir()
+    remote_env.deployment_path.parent.mkdir()
+    jobs = iter([_job(remote_env), _job(local_env, is_local=True)])
+
+    asyncio.run(manager.prepare_envs(jobs, deploy=deploy))
+
+    assert local_env.deploy_count == local_count
+    assert remote_env.deploy_count == remote_count
+
+
+def test_local_job_deploys_nested_env_shared_with_remote_job(tmp_path):
+    manager = _make_manager()
+    manager.workflow.storage_settings.shared_fs_usage = set()
+    outer = FakeEnv(tmp_path / "outer")
+    inner = FakeEnv(tmp_path / "inner")
+    outer.deployment_path.parent.mkdir()
+    inner.deployment_path.parent.mkdir()
+    inner.within = outer
+
+    def check_outer_deployed():
+        assert is_deployed(outer)
+
+    inner.during_deploy = check_outer_deployed
+    asyncio.run(manager.prepare_envs([_job(outer), _job(inner, is_local=True)]))
+
+    assert outer.deploy_count == 1
+    assert inner.deploy_count == 1
+
+
+@pytest.mark.parametrize("deploy", [True, False])
+def test_shared_cache_still_caches_remote_envs(tmp_path, deploy):
+    manager = _make_manager()
+    manager.workflow.storage_settings.shared_fs_usage = {
+        SharedFSUsage.SOFTWARE_DEPLOYMENT_CACHE
+    }
+    manager._cache_env = AsyncMock()
+    local_env = FakeEnv(tmp_path / "local")
+    remote_env = FakeEnv(tmp_path / "remote")
+    local_env.deployment_path.parent.mkdir()
+    local_env.is_cacheable = lambda: True
+    remote_env.is_cacheable = lambda: True
+
+    asyncio.run(
+        manager.prepare_envs(
+            [_job(remote_env), _job(local_env, is_local=True)], deploy=deploy
+        )
+    )
+
+    assert manager._cache_env.await_count == 2
+    assert local_env.deploy_count == int(deploy)
+    assert remote_env.deploy_count == 0
+
+
+def test_dryrun_reports_only_local_deployments(tmp_path):
+    manager = _make_manager(dryrun=True)
+    manager.workflow.storage_settings.shared_fs_usage = set()
+    manager._log = MagicMock()
+    local_env = FakeEnv(tmp_path / "local")
+    remote_env = FakeEnv(tmp_path / "remote")
+
+    asyncio.run(manager.prepare_envs([_job(remote_env), _job(local_env, True)]))
+
+    manager._log.assert_called_once_with("Will deploy 1 software environments.")
+    assert local_env.deploy_count == remote_env.deploy_count == 0
 
 
 def test_complete_env_is_not_deployed_again(env, monkeypatch):

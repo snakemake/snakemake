@@ -420,38 +420,32 @@ class Workflow(WorkflowExecutorInterface):
             self.async_run(obj.managed_store())
 
     def write_source_archive(self, path: Path):
-        def get_files():
-            for f in self.dag.get_sources():
-                if f.startswith(".."):
-                    logger.warning(
-                        f"Ignoring source file {f}! Only files relative "
-                        "to the working directory are allowed. Most likely the "
-                        "spawned jobs will not properly work. Make sure to start "
-                        "the workflow from a directory below which all the sources "
-                        "are located (may be in subfolders) and also ensure that any "
-                        "config files you refer to are inside that directory."
-                    )
-                    continue
+        workdir = Path.cwd()
 
-                # The kubernetes API can't create secret files larger than 1MB.
-                source_file_size = os.path.getsize(f)
-                max_file_size = 10000000
-                if source_file_size > max_file_size:
-                    logger.warning(
-                        "Skipping the source file for upload {f}. Its size "
-                        "{source_file_size} exceeds "
-                        "the maximum file size (10MB). Consider to provide the file as "
-                        "input file instead.".format(
-                            f=f, source_file_size=source_file_size
-                        )
-                    )
-                    continue
-                yield f
+        ignored = []
 
         assert path.suffixes == [".tar", ".xz"]
         with tarfile.open(path, "w:xz") as archive:
-            for f in get_files():
-                archive.add(f)
+            for item in self.dag.get_sources(file_size_limit=10000000):
+                if not item.absolute().is_relative_to(workdir):
+                    ignored.append(item)
+                    continue
+                archive.add(path)
+
+        if ignored:
+            ignored = "\n".join(map(str, ignored))
+            logger.warning(
+                f"Ignoring the following files/directories when uploading for remote execution. "
+                "Only files relative "
+                "to the working directory are allowed. Most likely the "
+                "spawned jobs will not properly work. Make sure to start "
+                "the workflow from a directory below which all the sources "
+                "are located (may be in subfolders) and also ensure that any "
+                "config files you refer to are inside that directory."
+                "If the file is an input to a rule, you can alternatively mark the "
+                "rule as localrule (see docs).\n"
+                f"Ignored files/directories:\n{ignored}"
+            )
 
     @property
     def enable_cache(self):

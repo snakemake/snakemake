@@ -1026,14 +1026,7 @@ class Job(
 
     @property
     def is_local(self):
-        no_shared_fs = (
-            SharedFSUsage.INPUT_OUTPUT
-            not in self.dag.workflow.storage_settings.shared_fs_usage
-        )
-        return self.dag.workflow.is_local(self.rule) or (
-            no_shared_fs
-            and any(is_flagged(f, "local") for f in chain(self.input, self.output))
-        )
+        return self.dag.workflow.is_local(self.rule)
 
     def __repr__(self):
         return self.rule.name
