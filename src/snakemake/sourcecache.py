@@ -331,12 +331,9 @@ class HostedGitRepo:
                 self._repo = Repo(self.repo_clone)
             except InvalidGitRepositoryError:
                 # atomic move
-                try:
-                    os.rename(self.repo_clone, f"{self.repo_clone}.dirty")
-                    shutil.rmtree(f"{self.repo_clone}.dirty", ignore_errors=True)
-                except OSError:
-                    # another process has moved and removed the directory
-                    pass
+                tmpdir = Path(tempfile.mkdtemp(prefix=f"{self.repo_clone}.dirty."))
+                os.rename(self.repo_clone, tmpdir / "repo")
+                shutil.rmtree(tmpdir, ignore_errors=True)
                 # cleanup
                 self._init_repo()
         else:
