@@ -3339,33 +3339,34 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     )
         return changed
 
-    def get_sources(self, git_max_file_size: int | None = None):
+    def get_sources(self, file_size_limit: int | None = None) -> set[Path]:
         files = set()
 
-        def add_file_with_size_limit(f):
-            if git_max_file_size is not None:
-                filesize = os.path.getsize(f)
-                if filesize > git_max_file_size:
+        def add_file_with_size_limit(f: Path, warn_only=True):
+            if file_size_limit is not None and not f.is_dir():
+                filesize = f.stat().st_size
+                if filesize > file_size_limit:
                     logger.warning(
                         f"Skipping the source file {f} for upload. Its size "
                         f"{filesize} exceeds "
-                        f"the maximum file size ({humanfriendly.format_size(git_max_file_size)}). "
+                        f"the maximum file size ({humanfriendly.format_size(file_size_limit)}). "
                         "Consider to provide the file as "
                         "input file instead."
                     )
-                    return
+                    if not warn_only:
+                        return
             files.add(f)
 
         def local_path(f):
             if not isinstance(f, SourceFile) and is_local_file(f):
-                return f
+                return Path(f)
             if isinstance(f, LocalSourceFile):
-                return f.get_path_or_uri(secret_free=True)
+                return Path(f.get_path_or_uri(secret_free=True))
 
         def norm_rule_relpath(f, rule):
             if not os.path.isabs(f):
                 f = rule.basedir.join(f)
-            return os.path.relpath(f)
+            return Path(os.path.relpath(f))
 
         # get registered sources
         for f in self.workflow.included:
@@ -3378,18 +3379,16 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         pass  # relpath doesn't work on win if files are on different drive
                     else:
                         raise
-                files.add(f)
+                add_file_with_size_limit(f)
+
         for rule in self.workflow.rules:
             script_path = rule.script or rule.notebook
             if script_path:
                 script_path = norm_rule_relpath(script_path, rule)
-                files.add(script_path)
-                script_dir = os.path.dirname(script_path)
-                files.update(
-                    os.path.join(dirpath, f)
-                    for dirpath, _, files in os.walk(script_dir)
-                    for f in files
-                )
+                add_file_with_size_limit(script_path)
+                script_dir = script_path.parent
+                for item in script_dir.rglob("*"):
+                    add_file_with_size_limit(item)
 
         for job in self.jobs:
             assert not job.is_group(), "bug: groups should not be yielded by DAG.jobs"
@@ -3399,22 +3398,25 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     if f:
                         # url points to a local env file
                         env_path = norm_rule_relpath(f, job.rule)
-                        files.add(env_path)
+                        add_file_with_size_limit(env_path)
             for f in job.input:
                 if is_flagged(f, "local") and (f := Path(f)).exists():
                     # no size limit for local input files
-                    if (f := f.absolute()).is_relative_to(Path.cwd()):
-                        files.add(f.relative_to(Path.cwd()))
+                    if f.is_dir():
+                        if not any(f.rglob("*")):
+                            files.add(f)
+                        else:
+                            for item in f.rglob("*"):
+                                if item.is_dir() and not any(item.rglob("*")):
+                                    files.add(item)
+                                else:
+                                    add_file_with_size_limit(item, warn_only=True)
                     else:
-                        logger.warning(
-                            f"Local file {f} is not relative to the current working directory. "
-                            "It will not be present in remote jobs. "
-                            "Ensure that using rules are marked as localrule."
-                        )
+                        add_file_with_size_limit(f, warn_only=True)
                 # TODO handle sourcecache_entry files as well?
 
         for f in self.workflow.configfiles:
-            files.add(os.path.relpath(f))
+            add_file_with_size_limit(Path(f))
 
         # get git-managed files
         # TODO allow a manifest file as alternative
@@ -3424,7 +3426,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             )
             for f in out.decode().split("\n"):
                 if f:
-                    add_file_with_size_limit(os.path.relpath(f))
+                    add_file_with_size_limit(Path(f))
         except subprocess.CalledProcessError as e:
             if "fatal: not a git repository" in e.stderr.decode().lower():
                 logger.warning(
