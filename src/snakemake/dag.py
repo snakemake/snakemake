@@ -3353,7 +3353,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         "Consider to provide the file as "
                         "input file instead."
                     )
-                return
+                    return
             files.add(f)
 
         def local_path(f):
