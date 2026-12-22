@@ -869,25 +869,26 @@ class Resource:
         """
         if isinstance(value, str) and not isinstance(value, TBDString):
             stripped = value.strip("'\"")
-            err_msg = (
-                f"Resource '{name}' with value {value!r} could not be parsed as "
-                "{unit}"
-            )
-
             if name in SizedResources:
                 if stripped.isdecimal():
                     return int(stripped)
                 try:
                     return max(int(math.ceil(parse_size(stripped) / 1e6)), 1)
                 except InvalidSize as err:
-                    raise WorkflowError(err_msg.format(unit="size in MB")) from err
+                    raise WorkflowError(
+                        f"Resource '{name}' with value {value!r} "
+                        "could not be parsed as size in MB"
+                    ) from err
             elif name in TimeResources:
                 if stripped.isdecimal():
                     return int(stripped)
                 try:
                     return max(int(round(parse_timespan(stripped)) / 60), 1)
                 except InvalidTimespan as err:
-                    raise WorkflowError(err_msg.format(unit="minutes")) from err
+                    raise WorkflowError(
+                        f"Resource '{name}' with value {value!r} "
+                        "could not be parsed as minutes"
+                    ) from err
         return value
 
 

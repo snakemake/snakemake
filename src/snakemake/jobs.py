@@ -22,6 +22,7 @@ from snakemake import wrapper
 from snakemake.rules import Rule
 
 from snakemake.common.misc import is_conda_env
+from snakemake.deployment import get_deployment_done_file
 from snakemake.deployment.containerize import get_containerized_path
 from snakemake.template_rendering import check_template_output
 from snakemake_interface_common.utils import lazy_property
@@ -45,7 +46,7 @@ from snakemake.io import (
     get_flag_value,
     wait_for_files,
 )
-from snakemake.iocontainers import ResourceList, Wildcards
+from snakemake.iocontainers import InputFiles, ResourceList, Wildcards
 from snakemake.settings.types import SharedFSUsage
 from snakemake.resources import GroupResources, Resources
 from snakemake.target_jobs import TargetSpec
@@ -88,7 +89,7 @@ def get_script_mtime(path: str) -> float:
 
 class AbstractJob(JobExecutorInterface, JobSchedulerInterface):
     @abstractmethod
-    def reset_params_and_resources(self): ...
+    def reset_params_and_resources(self, force: bool = False): ...
 
     @abstractmethod
     def get_target_spec(self): ...
@@ -440,18 +441,18 @@ class Job(
     @property
     def params(self):
         if self._params is None:
-            self._expand_params()
+            self._expand_params(self.input)
         return self._params
 
     @property
     def non_derived_params(self):
         if self._non_derived_params is None:
-            self._expand_params()
+            self._expand_params(self.input)
         return self._non_derived_params
 
-    def _expand_params(self):
+    def _expand_params(self, input: InputFiles) -> None:
         self._params, self._non_derived_params = self.rule.expand_params(
-            self.wildcards_dict, self.input, self.output, self
+            self.wildcards_dict, input, self.output, self
         )
 
     @property
@@ -494,31 +495,35 @@ class Job(
     @property
     def resources(self) -> ResourceList:
         if self._resources is None:
-            if self.dag.workflow.local_exec or self.is_local:
-                skip_evaluation = set()
-            else:
-                # tmpdir should be evaluated in the context of the actual execution
-                skip_evaluation = {"tmpdir"}
-            self._resources = self.rule.expand_resources(
-                self.wildcards_dict,
-                self.input,
-                self.attempt,
-                skip_evaluation=skip_evaluation,
-            )
+            self._expand_resources(self.input)
+        return self._resources
+
+    def _expand_resources(self, input: InputFiles) -> None:
+        if self.dag.workflow.local_exec or self.is_local:
+            skip_evaluation = set()
+        else:
+            # tmpdir should be evaluated in the context of the actual execution
+            skip_evaluation = {"tmpdir"}
+        self._resources = self.rule.expand_resources(
+            self.wildcards_dict,
+            input,
+            self.attempt,
+            skip_evaluation=skip_evaluation,
+        )
         if self._aux_resources and any(
-            name not in self._resources.keys() for name in self._aux_resources.keys()
+            name not in self._resources.keys() for name in self._aux_resources
         ):
             self._resources.update(self._aux_resources)
-        return self._resources
 
     @property
     def scheduler_resources(self) -> Dict[str, Union[int, str]]:
         return self._get_scheduler_resources()
 
-    def reset_params_and_resources(self):
-        if not self._params_and_resources_resetted:
+    def reset_params_and_resources(self, force: bool = False) -> None:
+        if force or not self._params_and_resources_resetted:
             self._resources = None
             self._params = None
+            self._non_derived_params = None
             self._params_and_resources_resetted = True
 
     @property
@@ -791,10 +796,6 @@ class Job(
         if not self.is_norun:
             await self.remove_existing_output()
 
-            # Create tmpdir if necessary
-            if self.resources.get("tmpdir"):
-                os.makedirs(self.resources.tmpdir, exist_ok=True)
-
             for f in self.output:
                 if is_flagged(f, "update") and await f.exists():
                     self.rule.workflow.persistence.backup_output(Path(f))
@@ -821,6 +822,38 @@ class Job(
                 rule=self.rule,
             )
 
+        # Perform a final re-evaluation of parameters and resources
+        # This ensures that any dynamic resources or parameters are fully evaluated before execution.
+        # We have a re-evaluation in the scheduler, but e.g. pipe jobs may cause
+        # the scheduler to not yet being able to fully resolve everything.
+        def reevaluate_params_and_resources():
+            self.reset_params_and_resources(force=True)
+            # We expand the resources using locally available input file sizes if possible.
+            # This is important to ensure that resource calculations use what is available locally
+            # and updated by previous jobs. Or alternatively the file might not yet be uploaded
+            # to the storage.
+            input_files = InputFiles(toclone=self.input, use_local_size=True)
+            self._expand_resources(
+                input=input_files,
+            )
+            self._expand_params(
+                input=input_files,
+            )
+            for kind, values in (("resource", self.resources), ("param", self.params)):
+                for name, value in values._allitems():
+                    if isinstance(value, TBDString):
+                        raise WorkflowError(
+                            f"Unresolved {kind} {name!r} in rule {self.rule.name}. "
+                            "This might be a bug in Snakemake, please report it or "
+                            "try to fix it yourself."
+                        )
+
+        # Resource and param functions may synchronously run async file operations.
+        await asyncio.to_thread(reevaluate_params_and_resources)
+
+        if not self.is_norun and self.resources.get("tmpdir"):
+            os.makedirs(self.resources.tmpdir, exist_ok=True)
+
         if not self.is_shadow or self.is_norun:
             return
 
@@ -837,14 +870,12 @@ class Job(
             or self.rule.shadow_depth == "copy-minimal"
         ):
             # Re-create the directory structure in the shadow directory
-            for f, d in set(
-                [
-                    (item, os.path.dirname(item))
-                    for sublist in [self.input, self.output, self.log]
-                    if sublist is not None
-                    for item in sublist
-                ]
-            ):
+            for f, d in {
+                (item, os.path.dirname(item))
+                for sublist in [self.input, self.output, self.log]
+                if sublist is not None
+                for item in sublist
+            }:
                 if d and not os.path.isabs(d):
                     rel_path = os.path.relpath(d)
                     # Only create subdirectories
@@ -855,9 +886,8 @@ class Job(
                     else:
                         raise RuleException(
                             "The following file name references a parent directory relative to your workdir.\n"
-                            'This isn\'t supported for shadow: "{}". Consider using an absolute path instead.\n{}'.format(
-                                f, self.rule.shadow_depth
-                            ),
+                            f'This isn\'t supported for shadow: "{f}". Consider using an absolute path '
+                            f"instead.\n{self.rule.shadow_depth}",
                             rule=self.rule,
                         )
 
@@ -1112,7 +1142,7 @@ class Job(
                 in self.dag.workflow.storage_settings.shared_fs_usage
                 and self.software_env.is_deployable()
             ):
-                wait_for_files.append(self.software_env.deployment_path)
+                wait_for_files.append(str(get_deployment_done_file(self.software_env)))
             elif (
                 SharedFSUsage.SOFTWARE_DEPLOYMENT_CACHE
                 in self.dag.workflow.storage_settings.shared_fs_usage
@@ -1168,97 +1198,101 @@ class Job(
             SharedFSUsage.STORAGE_LOCAL_COPIES
             in self.dag.workflow.storage_settings.shared_fs_usage
         )
-        try:
+        if (
+            self.dag.workflow.exec_mode == ExecMode.SUBPROCESS
+            or shared_input_output
+            or (self.dag.workflow.remote_exec and not shared_input_output)
+            or self.is_local
+        ):
+            for f in self.output:
+                if is_flagged(f, "update"):
+                    if error:
+                        if self.dag.workflow.persistence.restore_output(Path(f)):
+                            logger.warning(
+                                f"Restored previous version of {fmt_iofile(f)} "
+                                "(updating job failed)."
+                            )
+                            # The output was successfully restored from the backup.
+                            # Thus, we should not clean it up, it is not corrupted,
+                            # and it is no longer incomplete. Its metadata record
+                            # still describes the restored version, so keep it.
+                            skip_cleanup_outputs.add(f)
+                            self.dag.workflow.persistence.cleanup_metadata(
+                                f, remove_record=False
+                            )
+                    else:
+                        self.dag.workflow.persistence.cleanup_backup(Path(f))
+            if not error and handle_touch:
+                self.dag.handle_touch(self)
+            if handle_log:
+                await self.dag.handle_log(self)
+            if not error:
+                await self.dag.check_and_touch_output(
+                    self,
+                    wait=self.dag.workflow.execution_settings.latency_wait,
+                    ignore_missing_output=ignore_missing_output,
+                    # storage not yet handled, just require the local files
+                    wait_for_local=True,
+                    check_output_mtime=check_output_mtime,
+                )
+
+            keep_shadow_dir = (
+                error and self.dag.workflow.execution_settings.keep_incomplete
+            )
+            kept_directory = self.dag.unshadow_output(
+                self, only_log=error, keep_shadow_dir=keep_shadow_dir
+            )
+            if kept_directory:
+                logger.error(
+                    f"Keeping shadow directory: {kept_directory}.\n"
+                    + "Run snakemake with --cleanup-shadow to clean up shadow directories."
+                )
+
             if (
-                self.dag.workflow.exec_mode == ExecMode.SUBPROCESS
-                or shared_input_output
-                or (self.dag.workflow.remote_exec and not shared_input_output)
-                or self.is_local
+                not error
+                and self.rule.is_template_engine
+                and not is_flagged(self.output[0], "temp")
             ):
-                for f in self.output:
-                    if is_flagged(f, "update"):
-                        if error:
-                            if self.dag.workflow.persistence.restore_output(Path(f)):
-                                logger.warning(
-                                    f"Restored previous version of {fmt_iofile(f)} "
-                                    "(updating job failed)."
-                                )
-                                # The output was successfully restored from the backup.
-                                # Thus, we should not clean it up, it is not corrupted.
-                                skip_cleanup_outputs.add(f)
-                        else:
-                            self.dag.workflow.persistence.cleanup_backup(Path(f))
-                if not error and handle_touch:
-                    self.dag.handle_touch(self)
-                if handle_log:
-                    await self.dag.handle_log(self)
-                if not error:
-                    await self.dag.check_and_touch_output(
-                        self,
-                        wait=self.dag.workflow.execution_settings.latency_wait,
-                        ignore_missing_output=ignore_missing_output,
-                        # storage not yet handled, just require the local files
-                        wait_for_local=True,
-                        check_output_mtime=check_output_mtime,
-                    )
+                # TODO also check if consumers are executed on the same node
+                check_template_output(self)
 
-                keep_shadow_dir = (
-                    error and self.dag.workflow.execution_settings.keep_incomplete
-                )
-                kept_directory = self.dag.unshadow_output(
-                    self, only_log=error, keep_shadow_dir=keep_shadow_dir
-                )
-                if kept_directory:
-                    logger.error(
-                        f"Keeping shadow directory: {kept_directory}.\n"
-                        + "Run snakemake with --cleanup-shadow to clean up shadow directories."
-                    )
+            await self.dag.handle_storage(
+                self, store_in_storage=store_in_storage, store_only_log=error
+            )
+            if not error:
+                self.dag.handle_protected(self)
+        elif (
+            not shared_input_output
+            and not wait_for_local
+            and not error
+            and not ignore_missing_output
+        ):
+            expanded_output = list(self.output)
+            if self.benchmark:
+                expanded_output.append(self.benchmark)
+            await wait_for_files(
+                expanded_output,
+                wait_for_local=False,
+                latency_wait=self.dag.workflow.execution_settings.latency_wait,
+                ignore_pipe_or_service=True,
+            )
 
-                if (
-                    not error
-                    and self.rule.is_template_engine
-                    and not is_flagged(self.output[0], "temp")
-                ):
-                    # TODO also check if consumers are executed on the same node
-                    check_template_output(self)
-
-                await self.dag.handle_storage(
-                    self, store_in_storage=store_in_storage, store_only_log=error
-                )
-                if not error:
-                    self.dag.handle_protected(self)
-            elif (
-                not shared_input_output
-                and not wait_for_local
-                and not error
-                and not ignore_missing_output
-            ):
-                expanded_output = list(self.output)
-                if self.benchmark:
-                    expanded_output.append(self.benchmark)
-                await wait_for_files(
-                    expanded_output,
-                    wait_for_local=False,
-                    latency_wait=self.dag.workflow.execution_settings.latency_wait,
-                    ignore_pipe_or_service=True,
-                )
-
-        except Exception as e:
-            # cleanup metadata in case of any exception above
-            self.dag.workflow.persistence.cleanup(self)
-            raise e
+        keep_incomplete = self.dag.workflow.execution_settings.keep_incomplete
+        if error and not keep_incomplete:
+            await self.cleanup(skip_cleanup_outputs)
 
         try:
-            await self.dag.workflow.persistence.finished(self)
+            # Outputs of a failed job that are kept (--keep-incomplete) are not
+            # finished: keep their incomplete markers, so that later runs do
+            # not treat them as complete.
+            if not (error and keep_incomplete):
+                await self.dag.workflow.persistence.finished(self)
         except IOError as e:
             raise WorkflowError(
                 "Error recording metadata for finished job "
                 "({}). Please ensure write permissions for the "
                 "directory {}".format(e, self.dag.workflow.persistence.path)
             )
-
-        if error and not self.dag.workflow.execution_settings.keep_incomplete:
-            await self.cleanup(skip_cleanup_outputs)
 
     @property
     def name(self):
@@ -1327,6 +1361,10 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         self.groupid = id
         self._jobs = jobs
         self.global_resources = global_resources
+        self._attempt = self.dag.workflow.execution_settings.attempt
+        self._init_lazy_attributes()
+
+    def _init_lazy_attributes(self):
         self._toposorted = None
         self._resources = None
         self._scheduler_resources = None
@@ -1334,7 +1372,6 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         self._output = None
         self._log = None
         self._all_products = None
-        self._attempt = self.dag.workflow.execution_settings.attempt
         self._jobid = None
 
     @property
@@ -1352,6 +1389,7 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
     @jobs.setter
     def jobs(self, new_jobs):
         self._jobs = new_jobs
+        self._init_lazy_attributes()
 
     @property
     def is_containerized(self):
@@ -1459,9 +1497,9 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
         for job in self.jobs:
             await job.remove_existing_output()
 
-    def reset_params_and_resources(self):
+    def reset_params_and_resources(self, force: bool = False):
         for job in self.jobs:
-            job.reset_params_and_resources()
+            job.reset_params_and_resources(force=force)
 
     def get_wait_for_files(self):
         local_input = [
@@ -1568,7 +1606,18 @@ class GroupJob(AbstractJob, GroupJobExecutorInterface, GroupJobSchedulerInterfac
             # Additionally, this is the most stable id we can get, even if the group
             # changes by adding more upstream jobs, e.g. due to groupid usage in input
             # functions (see Dag.update_incomplete_input_expand_jobs())
-            last_job = sorted(self.toposorted[-1])[-1]
+            # Sorting by uuid first and then by rule order (a stable sort)
+            # makes the choice deterministic across processes: rule order ties
+            # would otherwise be resolved by hash-dependent set iteration order,
+            # which can differ between the submitting and the nested run
+            # (see issue #4329).
+            last_level = sorted(sorted(self.toposorted[-1], key=lambda j: j.uuid()))
+            # Pipe and service jobs must not be chosen: with inherited pipe
+            # dependencies they can end up on the last level, and their uuid
+            # depends on the groupid wildcard, which would make the group id
+            # circular and unstable.
+            candidates = [job for job in last_level if not job.pipe_or_service_output]
+            last_job = (candidates or last_level)[-1]
             self._jobid = last_job.uuid()
         return self._jobid
 

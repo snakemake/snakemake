@@ -260,5 +260,9 @@ class FilePersistence(PersistenceBase):
                 if e.errno != 2:
                     raise e
         self._lockfile.clear()
+
+    def cleanup_locks(self) -> None:
+        # Used by --unlock: remove the locks of all instances.
+        super().cleanup_locks()
         if os.path.exists(self._lockdir):
             shutil.rmtree(self._lockdir)

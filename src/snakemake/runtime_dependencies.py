@@ -2,7 +2,6 @@ import hashlib
 from itertools import chain
 import threading
 import sys
-from typing import Dict
 
 from importlib.metadata import Distribution
 from immutables import Map
@@ -13,20 +12,16 @@ import json
 from enum import Enum
 import platformdirs
 from functools import partial
-from typing import Iterable
 from threading import Thread
 from datetime import timedelta
 from pathlib import Path
-from typing import Set
-from typing import Optional
+from typing import Dict, Iterable, Optional, Set
 import subprocess as sp
 import time
 
 from flufl.lock import Lock
 from packaging.requirements import Requirement
 
-from snakemake import __version__
-from snakemake.logging import logger
 from snakemake.common.misc import get_minor_version
 
 
@@ -58,8 +53,8 @@ class RuntimeDependencyManager:
             / version_path,
         }
         self._packages: Dict[PackageType, Dict[str, Requirement]] = {
-            PackageType.WORKFLOW: dict(),
-            PackageType.GLOBAL: dict(),
+            PackageType.WORKFLOW: {},
+            PackageType.GLOBAL: {},
         }
         self._uv_exec: Optional[str] = None
 
@@ -94,7 +89,11 @@ class RuntimeDependencyManager:
                 Requirement(pkg),
             )
 
-    def deploy_packages(self) -> None:
+    def deploy_packages(self, update: bool = False) -> None:
+        if not any(self._packages.values()):
+            # Nothing requested: do not require uv.
+            return
+
         # retrieve packages from current environment (e.g. snakemake)
         prior_env_packages = set(self.get_packages_in_current_env())
 
@@ -106,6 +105,7 @@ class RuntimeDependencyManager:
                 self._prefixes[PackageType.GLOBAL],
                 prior_env_packages,
                 separate_by_hash=False,
+                update=update,
             )
         except sp.CalledProcessError as e:
             raise WorkflowError(
@@ -126,6 +126,7 @@ class RuntimeDependencyManager:
                 # workflow specific packages have to be separated by their hash to avoid conflicts
                 # between workflows and between different profiles of the same workflow
                 separate_by_hash=True,
+                update=update,
             )
         except sp.CalledProcessError as e:
             # try to solve together as a fallback
@@ -138,6 +139,7 @@ class RuntimeDependencyManager:
                     self._prefixes[PackageType.WORKFLOW],
                     prior_env_packages,
                     separate_by_hash=True,
+                    update=update,
                 )
             except sp.CalledProcessError as e2:
                 raise WorkflowError(
@@ -157,6 +159,7 @@ class RuntimeDependencyManager:
         prefix: Path,
         *prior_package_sets: Set[Requirement],
         separate_by_hash: bool = False,
+        update: bool = False,
     ) -> None:
         """Deploys the runtime dependencies for the given package type, optionally
         considering additional packages (e.g. plugin packages when deploying
@@ -204,6 +207,7 @@ class RuntimeDependencyManager:
                         "--python",
                         sys.executable,
                     ]
+                    + (["--upgrade"] if update else [])
                     + [str(pkg) for pkg in prior_packages.values()],
                     check=True,
                     capture_output=True,
@@ -211,12 +215,12 @@ class RuntimeDependencyManager:
                 )
                 # extract the requested packages with their determined versions from the
                 # uv output
-                posterior_packages = set(
+                posterior_packages = {
                     package
                     for package in parse_uv_pip_dry_run_output(res.stderr)
                     if package.name in requested_pkg_names
                     or package.name not in prior_packages
-                )
+                }
                 if posterior_packages:
                     print(
                         f"Deploying packages (prefix: {prefix}): {', '.join(str(pkg) for pkg in posterior_packages)}",
@@ -285,8 +289,14 @@ class RuntimeDependencyManager:
         `uv pip list --prefix <prefix>`.
         """
 
-        def entry_to_req(entry: Dict[str, str]) -> Requirement:
-            extras = "'".join(entry.get("extras", []))
+        def entry_to_req(entry: Dict[str, str]) -> Requirement | None:
+            if entry["name"] == "snakemake":
+                # We can skip snakemake, only its dependencies matter.
+                # This allows us to easily use dev versions of snakemake,
+                # that would otherwise cause issues when solving with uv
+                # because they are not available on PyPI.
+                return None
+            extras = ",".join(entry.get("extras", []))
             if extras:
                 extras = f"[{extras}]"
             if editable_location := entry.get("editable_project_location"):
@@ -295,9 +305,9 @@ class RuntimeDependencyManager:
                 )
             return Requirement(f"{entry['name']}{extras}=={entry['version']}")
 
-        return map(
-            entry_to_req,
-            json.loads(
+        return (
+            req
+            for entry in json.loads(
                 sp.run(
                     [
                         self.uv_exec,
@@ -311,7 +321,8 @@ class RuntimeDependencyManager:
                     check=True,
                     capture_output=True,
                 ).stdout
-            ),
+            )
+            if (req := entry_to_req(entry)) is not None
         )
 
     def get_packages_in_current_env(self) -> Iterable[Requirement]:

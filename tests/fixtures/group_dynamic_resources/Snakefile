@@ -1,0 +1,26 @@
+from snakemake.common.tbdstring import TBDString
+
+
+rule consume:
+    input:
+        "dynamic-input"
+    output:
+        "dynamic-output"
+    params:
+        memory=lambda wildcards, resources: resources.mem_mb,
+        unresolved=lambda wildcards: TBDString() if config.get("unresolved") == "param" else "ok"
+    resources:
+        unresolved=lambda wildcards: TBDString() if config.get("unresolved") == "resource" else 1
+    group:
+        "dynamic"
+    shell:
+        "test {resources.mem_mb} -eq 7 && test {params.memory} -eq 7 && touch {output}"
+
+
+rule produce:
+    output:
+        "dynamic-input"
+    group:
+        "dynamic"
+    shell:
+        "printf 1234567 > {output}"

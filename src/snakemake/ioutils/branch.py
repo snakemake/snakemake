@@ -1,5 +1,8 @@
-from collections.abc import Mapping, Callable
+from collections.abc import Callable, Mapping
+import sys
 from typing import Optional, Union
+
+from snakemake.iocontainers import Wildcards
 
 
 def branch(
@@ -27,22 +30,27 @@ def branch(
     """
 
     def convert_none(value):
+        if is_pandas_numpy_na(value):
+            return []
         return value or []
 
-    def handle_callable(value, wildcards):
+    def evaluate(value, wildcards: Wildcards | None):
         if isinstance(value, Callable):
-            return convert_none(value(wildcards))
-        else:
-            return convert_none(value)
+            assert wildcards is not None
+            return value(wildcards)
+        return value
 
-    def do_branch_then_otherwise(wildcards):
+    def handle_callable(value, wildcards: Wildcards | None):
+        return convert_none(evaluate(value, wildcards))
+
+    def do_branch_then_otherwise(wildcards: Wildcards | None):
         if handle_callable(condition, wildcards):
             return handle_callable(then, wildcards)
         else:
             return handle_callable(otherwise, wildcards)
 
-    def do_branch_cases(wildcards):
-        res = handle_callable(condition, wildcards)
+    def do_branch_cases(wildcards: Wildcards | None):
+        res = evaluate(condition, wildcards)
         try:
             selected_case = cases[res]
         except KeyError:
@@ -59,11 +67,30 @@ def branch(
             )
         do_branch = do_branch_cases
 
-    if any(isinstance(value, Callable) for value in (condition, then, otherwise)):
+    if any(isinstance(value, Callable) for value in (condition, then, otherwise)) or (
+        cases is not None
+        and any(isinstance(value, Callable) for value in cases.values())
+    ):
 
-        def inner(wildcards):
+        def inner(wildcards: Wildcards):
             return do_branch(wildcards)
 
         return inner
     else:
         return do_branch(None)
+
+
+def is_pandas_numpy_na(value):
+    if "pandas" in sys.modules:
+        from pandas import isna
+        from pandas.api.types import is_scalar
+
+        return is_scalar(value) and isna(value)
+    elif "numpy" in sys.modules:
+        import numpy as np
+
+        if np.isscalar(value):
+            scalar = np.asarray(value)
+            return scalar.dtype.kind in "biufcmM" and np.isnan(scalar)
+        return False
+    return False

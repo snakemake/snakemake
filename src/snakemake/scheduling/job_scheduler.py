@@ -461,7 +461,8 @@ class JobScheduler(JobSchedulerExecutorInterface):
                     try:
                         if self.workflow.exec_mode == ExecMode.DEFAULT:
                             await job.postprocess(
-                                store_in_storage=not self.touch,
+                                # Remote jobs store their own files before returning.
+                                store_in_storage=not self.touch and job.is_local,
                                 handle_log=True,
                                 handle_touch=not self.touch,
                                 ignore_missing_output=self.touch or immediate_submit,
@@ -489,7 +490,12 @@ class JobScheduler(JobSchedulerExecutorInterface):
                         # we do the same as in case of errors during execution
                         print_exception(e, self.workflow.linemaps)
                         await job.postprocess(
-                            error=True, ignore_missing_output=immediate_submit
+                            error=True,
+                            store_in_storage=(
+                                self.workflow.exec_mode == ExecMode.DEFAULT
+                                and job.is_local
+                            ),
+                            ignore_missing_output=immediate_submit,
                         )
                         self._handle_error(job, postprocess_job=False)
                         continue
@@ -595,7 +601,14 @@ class JobScheduler(JobSchedulerExecutorInterface):
         """
         # must be called from within lock
         if postprocess_job and not self.workflow.dryrun:
-            self.workflow.async_run(job.postprocess(error=True))
+            self.workflow.async_run(
+                job.postprocess(
+                    error=True,
+                    store_in_storage=(
+                        self.workflow.exec_mode == ExecMode.DEFAULT and job.is_local
+                    ),
+                )
+            )
         self.get_executor(job).handle_job_error(job)
         self.running.remove(job)
         self._free_resources(job)

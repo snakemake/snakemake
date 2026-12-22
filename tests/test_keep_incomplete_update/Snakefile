@@ -1,0 +1,6 @@
+rule a:
+    output:
+        update("db.txt"),
+    # appends to the existing output, then fails
+    shell:
+        "echo new >> {output}; exit 1"

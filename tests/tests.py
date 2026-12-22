@@ -19,6 +19,8 @@ import pytest
 from snakemake.exceptions import ResourceConversionError
 from snakemake.exceptions import ResourceDuplicationError
 from snakemake.io import _IOFile
+from snakemake.jobs import Job
+from snakemake.common.tbdstring import TBDString
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
 from snakemake.resources import GroupResources, is_ordinary_string, Resources, Resource
@@ -27,7 +29,11 @@ from snakemake.settings.enums import RerunTrigger, PersistenceBackend
 
 from snakemake.settings.types import Batch, MaxJobsPerTimespan
 from snakemake.shell import shell
-from snakemake.exceptions import AmbiguousRuleException, WorkflowError
+from snakemake.exceptions import (
+    AmbiguousRuleException,
+    IncompleteFilesException,
+    WorkflowError,
+)
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -280,7 +286,7 @@ def test_ancient():
 def test_ancient_cli():
     run(
         dpath("test_ancient_cli"),
-        shellcmd="snakemake --consider-ancient A=0 B=x --cores 1",
+        shellcmd="snakemake --consider-ancient A=0 B=x C=0 D=y --cores 1",
     )
 
 
@@ -1230,6 +1236,48 @@ def test_group_jobs():
 
 
 @skip_on_windows
+def test_group_jobs_dynamic_resources():
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        cluster=str(dpath("test_group_jobs") / "qsub"),
+        default_resources=["mem_mb=input.size"],
+        check_results=False,
+    )
+
+
+@skip_on_windows
+def test_prepare_reevaluates_cached_resources_and_params(mocker):
+    original_init = Job.__init__
+    cached = []
+
+    def init_with_early_evaluation(job, *args, **kwargs):
+        original_init(job, *args, **kwargs)
+        if job.rule.name == "consume":
+            cached.append((job.resources.mem_mb, job.params.memory))
+            job._params_and_resources_resetted = True
+
+    mocker.patch.object(Job, "__init__", init_with_early_evaluation)
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        default_resources=["mem_mb=input.size"],
+        check_results=False,
+    )
+    assert cached
+    assert all(isinstance(value, TBDString) for values in cached for value in values)
+
+
+@pytest.mark.parametrize("kind", ["resource", "param"])
+@skip_on_windows
+def test_prepare_rejects_unresolved_values(kind):
+    run(
+        dpath("fixtures/group_dynamic_resources"),
+        default_resources=["mem_mb=input.size"],
+        config={"unresolved": kind},
+        shouldfail=WorkflowError,
+    )
+
+
+@skip_on_windows
 def test_group_jobs_attempts():
     run(dpath("test_group_jobs_attempts"), cluster="./qsub", retries=2)
 
@@ -1732,6 +1780,35 @@ def test_pipes_simple():
 
 
 @skip_on_windows
+def test_pipes_remote_storage():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workdir = Path(tmpdir) / "workflow"
+        shutil.copytree(dpath("test_pipes"), workdir)
+        run(
+            dpath("test_pipes"),
+            cluster=str(dpath("test_storage_localrule") / "qsub"),
+            default_storage_provider="fs",
+            default_storage_prefix="fs-storage",
+            tmpdir=workdir,
+            check_results=False,
+            cleanup=False,
+            remote_job_local_storage_prefix=Path(tmpdir) / "remotejobs/$JOBID",
+            local_storage_prefix=Path(tmpdir) / "localjobs",
+            shared_fs_usage=[
+                SharedFSUsage.PERSISTENCE,
+                SharedFSUsage.SOURCE_CACHE,
+                SharedFSUsage.SOURCES,
+            ],
+        )
+        for i in range(2):
+            output = f"test.{i}.out"
+            assert (workdir / "fs-storage" / output).read_text() == (
+                dpath("test_pipes") / "expected-results" / output
+            ).read_text()
+            assert not (workdir / "fs-storage" / f"test.{i}.txt").exists()
+
+
+@skip_on_windows
 def test_pipes_multiple():
     # see github issue #975
     run(dpath("test_pipes_multiple"), cores=5)
@@ -2180,6 +2257,37 @@ def test_generate_unit_tests():
     sp.check_call(
         ["pytest", ".tests/unit", "-vs"], cwd=dpath("test_generate_unit_tests")
     )
+
+
+@skip_on_windows
+def test_github_issue4410():
+    # a job whose outputs are missing must be skipped instead of crashing
+    tmpdir = run(
+        dpath("test_github_issue4410"),
+        shellcmd="snakemake --generate-unit-tests",
+        check_results=False,
+        cleanup=False,
+    )
+    try:
+        assert not (Path(tmpdir) / ".tests/unit/test_a.py").exists()
+        assert (Path(tmpdir) / ".tests/unit/test_b.py").exists()
+    finally:
+        shutil.rmtree(tmpdir)
+
+
+@skip_on_windows
+def test_github_issue4408():
+    # values given with --config must be passed on to the generated tests
+    tmpdir = run(
+        dpath("test_github_issue4408"),
+        shellcmd="snakemake --config source=chosen.txt --generate-unit-tests",
+        check_results=False,
+        cleanup=False,
+    )
+    try:
+        sp.check_call(["pytest", ".tests/unit", "-vs"], cwd=tmpdir)
+    finally:
+        shutil.rmtree(tmpdir)
 
 
 def test_paramspace():
@@ -2675,12 +2783,102 @@ def test_service_jobs():
     run(dpath("test_service_jobs"), check_md5=False)
 
 
+@skip_on_windows
+def test_group_service_wildcards():
+    # Regression test for issue #4329: a group-local service job whose
+    # consumers carry wildcards must not be picked for the group id, since
+    # its uuid itself depends on the groupid wildcard.
+    run(dpath("test_group_service_wildcards"), cluster="./qsub", check_md5=False)
+
+
 def test_incomplete_params():
     run(
         dpath("test_incomplete_params"),
         executor="dryrun",
         printshellcmds=True,
     )
+
+
+@skip_on_windows  # the workflows use shell commands
+@pytest.mark.parametrize(
+    "snakefile, partial_content",
+    [
+        # rule a writes a partial a.txt, then exits non-zero
+        ("Snakefile", "partial"),
+        # rule a exits 0, but its empty a.txt fails ensure(non_empty=True)
+        ("Snakefile_ensure", ""),
+    ],
+)
+@pytest.mark.parametrize("backend", [PersistenceBackend.FILE, PersistenceBackend.DB])
+def test_keep_incomplete_keeps_incomplete_marker(snakefile, partial_content, backend):
+    """Outputs kept by --keep-incomplete must stay marked as incomplete.
+
+    Rule a fails and leaves a partial a.txt behind, which --keep-incomplete
+    keeps. If the job's incomplete markers are removed anyway, the next run
+    treats a.txt as complete and silently builds b.txt from the partial file.
+
+    The DB backend stores the incomplete marker in the metadata row of the
+    output, so deleting that row must not remove the marker as well.
+    """
+    path = dpath("test_keep_incomplete")
+
+    # first run: rule a fails, its partial output is kept
+    tmpdir = run(
+        path,
+        snakefile=snakefile,
+        shellcmd=(
+            f"snakemake -c1 -s {snakefile} --keep-incomplete "
+            f"--persistence-backend {backend.item_to_choice()}"
+        ),
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "a.txt").read_text().strip() == partial_content
+
+    # second run: rule a would now succeed, but the kept a.txt is incomplete,
+    # so Snakemake must refuse to use it
+    (tmpdir / "ok").touch()
+    run(
+        path,
+        snakefile=snakefile,
+        tmpdir=tmpdir,
+        persistence_backend=backend,
+        shouldfail=IncompleteFilesException,
+        cleanup=False,
+    )
+    assert not (tmpdir / "b.txt").exists()
+
+    # third run: --rerun-incomplete regenerates a.txt before b.txt uses it
+    run(
+        path,
+        snakefile=snakefile,
+        tmpdir=tmpdir,
+        persistence_backend=backend,
+        force_incomplete=True,
+    )
+
+
+@skip_on_windows  # the workflow uses shell commands
+def test_keep_incomplete_restored_update_output_is_complete():
+    """An update() output restored after a failed job must not stay incomplete.
+
+    Rule a appends to the existing db.txt and then fails. Snakemake restores
+    the previous, valid db.txt from its backup. Even with --keep-incomplete,
+    the restored file is complete, so the next run must accept it.
+    """
+    path = dpath("test_keep_incomplete_update")
+
+    # first run: rule a fails, the previous db.txt is restored
+    tmpdir = run(
+        path,
+        shellcmd="snakemake -c1 --keep-incomplete --forceall",
+        shouldfail=True,
+        cleanup=False,
+    )
+    assert (tmpdir / "db.txt").read_text().strip() == "old"
+
+    # second run: the restored db.txt is accepted as it is
+    run(path, tmpdir=tmpdir)
 
 
 @skip_on_windows
@@ -3091,6 +3289,34 @@ def test_issue2574():
     assert "line 4," in stderr
 
 
+@pytest.mark.parametrize(
+    "snakefile, message, line",
+    [
+        (
+            "Snakefile.keyword",
+            "Unexpected keyword outptu",  # codespell:ignore outptu
+            15,
+        ),
+        ("Snakefile.string", "unterminated string literal", 8),
+    ],
+)
+def test_issue3875(snakefile, message, line):
+    # Syntax errors detected while parsing the Snakefile have to report the
+    # line in the Snakefile where they occur.
+    snakefile = os.path.join(dpath("test_issue3875"), snakefile)
+    p = sp.Popen(
+        f"snakemake -s {snakefile}",
+        shell=True,
+        stdout=sp.PIPE,
+        stderr=sp.PIPE,
+    )
+    _, stderr = p.communicate()
+    stderr = stderr.decode()
+    assert p.returncode == 1
+    assert message in stderr
+    assert f"line {line}:" in stderr
+
+
 @skip_on_windows  # not platform dependent, only cli
 def test_default_storage_provider_none():
     run(dpath("test01"), shellcmd="snakemake --default-storage-provider none -c3")
@@ -3181,6 +3407,7 @@ def test_access_patterns():
         overwrite_groups={"b": "g1", "c": "g1"},
         default_storage_provider="fs",
         default_storage_prefix="fs-storage",
+        default_resources=["mem_mb=input.size+7", "disk_mb=input.size+7"],
         shared_fs_usage=[
             SharedFSUsage.PERSISTENCE,
             SharedFSUsage.SOURCE_CACHE,
@@ -3292,13 +3519,54 @@ def test_pathvars_cycle():
 
 
 @skip_on_windows
-def test_pathvars_storage():
+def test_pathvars_storage(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
     run(
         dpath("test_pathvars_storage"),
         default_storage_provider="fs",
         default_storage_prefix="storage",
+        cache=["multiext_child"],
         cores=1,
     )
+    assert sorted(path.suffix for path in cache_dir.iterdir()) == [".csv", ".txt"]
+
+
+@skip_on_windows
+def test_pathvars_local_multiext_cache(monkeypatch, tmp_path):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    fixture = Path(dpath("test_pathvars_storage"))
+    shutil.copy(fixture / "Snakefile", workdir)
+    shutil.copy(fixture / "storage/input.txt", workdir)
+
+    def run_child():
+        run(
+            workdir,
+            no_tmpdir=True,
+            cleanup=False,
+            check_results=False,
+            targets={"child/result.txt", "child/result.csv"},
+            cache=["multiext_child"],
+        )
+
+    run_child()
+    assert sorted(entry.suffix for entry in cache_dir.iterdir()) == [".csv", ".txt"]
+    for suffix, content in [(".txt", "test\n"), (".csv", "csv\n")]:
+        output = workdir / "child" / f"result{suffix}"
+        assert output.read_text() == content
+        output.unlink()
+
+    # Distinct cached contents prove the second run fetched both files.
+    for entry in cache_dir.iterdir():
+        entry.write_text(entry.suffix)
+    run_child()
+    for suffix in (".txt", ".csv"):
+        assert (workdir / "child" / f"result{suffix}").read_text() == suffix
 
 
 @skip_on_windows  # OS agnostic
@@ -3321,7 +3589,16 @@ def test_default_flags():
 
 
 def test_update_flag_fail():
-    run(dpath("test_update_flag_fail"), shouldfail=True, check_results=True)
+    tmpdir = run(
+        dpath("test_update_flag_fail"),
+        shouldfail=True,
+        check_results=True,
+        cleanup=False,
+    )
+    # The restored test.txt must keep the modification time of the previous
+    # version, so that it is still older than the updated in.txt.
+    assert (tmpdir / "test.txt").stat().st_mtime < (tmpdir / "in.txt").stat().st_mtime
+    shutil.rmtree(tmpdir, ignore_errors=ON_WINDOWS)
 
 
 def test_update_flag_fail_cleanup():
@@ -3691,7 +3968,13 @@ def test_github_issue3687():
     target_file = Path(tmpdir) / "dir2/Done"  # type: ignore[arg-type]
     shell("rm -rf {tmpdir}/.snakemake/metadata")
     shell("cp -r {tmpdir}/dir1/D {tmpdir}/")
-    target_file.touch()
+    # Date the output and the new link target in the past, such that the link
+    # created below, and not its target, is newer than the output, whatever the
+    # resolution of the file system timestamps.
+    new_target = Path(tmpdir) / "D"  # type: ignore[arg-type]
+    past = time.time() - 60
+    for path in (target_file, new_target, *new_target.iterdir()):
+        os.utime(path, (past, past))
     timestamp = target_file.stat().st_mtime
     shell("ln -sf ../D {tmpdir}/dir2/")
     run(dpath("test_github_issue3687"), tmpdir=tmpdir, cleanup=False)
@@ -3999,6 +4282,20 @@ def test_github_issue4376():
     )
 
 
+def test_github_issue4166():
+    # Rule B has ancient(rules.A.output) as input, rule C has rules.A.output.
+    # After input_A.txt changes, A and C have to rerun, B does not.
+    path = dpath("test_github_issue4166")
+    tmpdir = run(path, targets=["output_C.txt"], check_results=False, cleanup=False)
+    # Date the outputs in the past, such that the changed input is newer than
+    # them, whatever the resolution of the file system timestamps.
+    past = time.time() - 60
+    for f in ("output_A.txt", "output_B.txt", "output_C.txt"):
+        os.utime(tmpdir / f, (past, past))
+    (tmpdir / "input_A.txt").write_text("2\n")
+    run(path, targets=["output_C.txt"], tmpdir=tmpdir)
+
+
 @skip_on_windows
 def test_delete_temp_fs():
     outdir = run(
@@ -4011,3 +4308,54 @@ def test_delete_temp_fs():
         temp_file
     ), "temp file was not removed in main working directory"
     shutil.rmtree(outdir)
+
+
+def test_workdir_directive_logfile_placement():
+    # check that a workdir: directive controls where .snakemake/log is created,
+    # see https://github.com/snakemake/snakemake/issues/4188
+    path = dpath("test_workdir_directive_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        # shellcmd, because the directive is only exercised when no workdir is
+        # passed explicitly, as --directory would.
+        run(
+            path,
+            shellcmd="snakemake --cores 1",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists(), "the directive did not take effect"
+        assert list(
+            (workdir / ".snakemake" / "log").glob("*.snakemake.log")
+        ), "no log file in the workflow working directory"
+        assert not (
+            Path(tmpdir) / ".snakemake" / "log"
+        ).exists(), "log file was created in the launch directory"
+
+
+def test_directory_flag_logfile_placement():
+    # check that --directory keeps controlling where .snakemake/log is created
+    path = dpath("test_directory_flag_logfile_placement")
+    with prepare_tmpdir(path) as tmpdir:
+        run(
+            path,
+            shellcmd="snakemake --cores 1 --directory workdir",
+            cleanup=False,
+            tmpdir=tmpdir,
+        )
+        workdir = Path(tmpdir) / "workdir"
+        assert (workdir / "out.txt").exists()
+        assert list((workdir / ".snakemake" / "log").glob("*.snakemake.log"))
+        assert not (Path(tmpdir) / ".snakemake" / "log").exists()
+
+
+def test_module_hook_logfile():
+    # check that a module's hook receives the log file and not an empty list:
+    # the hooks are registered while the Snakefile is parsed, before the log
+    # file is set up
+    path = dpath("test_module_hook_logfile")
+    with prepare_tmpdir(path) as tmpdir:
+        run(path, cleanup=False, tmpdir=tmpdir)
+        hook_log = Path(tmpdir) / "hook_log.txt"
+        assert hook_log.exists(), "the module onsuccess hook did not run"
+        assert hook_log.read_text().strip().endswith(".snakemake.log")

@@ -501,7 +501,14 @@ or to a single column, e.g.
 
     lookup("sample == '{sample}'", within=samples, cols="somecolumn")
 
-In the latter case, just a list of items in that column is returned (e.g. ``["a", "b", "c"]``).
+In the latter case, just a list of items in that column is returned (e.g. ``["a", "b", "c"]``) if ``scalar=False`` (the default).
+If in contrast the query results in only one row and ``scalar=True``, then the single item is returned (e.g. ``"a"``):
+
+.. code-block:: python
+
+    lookup("sample == '{sample}'", within=samples, cols="somecolumn", scalar=True)
+
+If ``scalar=True`` and the query results in multiple rows, a ``LookupError`` is raised.
 
 The argument ``is_nrows`` allows to test for a given number of rows in the queried dataframe.
 If it is used, lookup just returns a boolean value indicating whether the number of rows in the queried dataframe matches the given number:

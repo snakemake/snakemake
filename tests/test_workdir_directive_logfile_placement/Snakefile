@@ -1,0 +1,8 @@
+workdir: "workdir"
+
+
+rule all:
+    output:
+        "out.txt",
+    shell:
+        "echo hi > {output}"

@@ -327,6 +327,10 @@ class Namedlist(list, Generic[_TNamedList]):
 
 
 class InputFiles(Namedlist):
+    def __init__(self, *args, use_local_size=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._use_local_size = use_local_size
+
     def _predicated_size_files(self, predicate: Callable) -> List[int]:
         from snakemake.common.misc import async_run as async_run_fallback
 
@@ -336,6 +340,13 @@ class InputFiles(Namedlist):
 
             async def get_size(f: _IOFile) -> Optional[int]:
                 if await predicate(f):
+                    if (
+                        self._use_local_size
+                        and f.is_storage
+                        and not f.should_not_be_retrieved_from_storage
+                        and os.path.exists(f)
+                    ):
+                        return await f.size_local()
                     return await f.size()
                 return None
 

@@ -1,7 +1,11 @@
 import asyncio
+from importlib import import_module
 import os
+import stat
+import sys
 import threading
 from collections import Counter, namedtuple
+from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 
@@ -11,16 +15,42 @@ from snakemake.profiles import ProfileConfigFileParser
 import textwrap
 import pytest
 
+from .conftest import ON_WINDOWS, skip_on_windows
+
 import snakemake.common.misc as common
 from snakemake.common.misc import is_local_file
 from snakemake.pathvars import Pathvars
 from snakemake.ioutils import subpath
+from snakemake.ioutils.branch import branch, is_pandas_numpy_na
 from snakemake.iocontainers import InputFiles, ParamStore, Wildcards
-from snakemake.io import _IOFile
+from snakemake.dag import DAG
+from snakemake.io import IOCache, _IOFile
+from snakemake.resources import Resource
 from snakemake.scheduling import job_scheduler
 from snakemake.scheduling.job_scheduler import JobRateLimiter, JobScheduler
 from snakemake.settings.types import MaxJobsPerTimespan
 from snakemake_interface_common.exceptions import WorkflowError
+
+
+def test_shell_uses_threads_from_script_context(monkeypatch):
+    # snakemake.__init__ re-exports the shell class as `snakemake.shell`.
+    shell_module = import_module("snakemake.shell")
+    monkeypatch.setattr(shell_module, "is_script", lambda: True)
+    captured_env = {}
+
+    def popen(*args, **kwargs):
+        captured_env.update(kwargs["env"])
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(shell_module.sp, "Popen", popen)
+
+    def call_shell():
+        snakemake = SimpleNamespace(threads=4)
+        shell_module.shell("true")
+
+    call_shell()
+
+    assert captured_env["OMP_NUM_THREADS"] == "4"
 
 
 def test_param_store_namedtuple_roundtrip():
@@ -31,6 +61,37 @@ def test_param_store_namedtuple_roundtrip():
 
     assert unpacked.sample_name == "tumor-1"
     assert unpacked.alias == "primary"
+
+
+@pytest.mark.parametrize(
+    "use_local_size,retrieve,local_exists,expected",
+    [
+        (True, True, True, 3),
+        (False, True, True, 42),
+        (True, False, True, 42),
+        (True, True, False, 42),
+    ],
+)
+def test_input_size_with_local_storage_copy(
+    tmp_path, use_local_size, retrieve, local_exists, expected
+):
+    class StorageInput(str):
+        is_storage = True
+        should_not_be_retrieved_from_storage = not retrieve
+
+        async def size(self):
+            return 42
+
+        async def size_local(self):
+            return os.path.getsize(self)
+
+    path = tmp_path / "input"
+    if local_exists:
+        path.write_text("abc")
+    inputs = InputFiles(
+        toclone=[StorageInput(str(path))], use_local_size=use_local_size
+    )
+    assert inputs.size == expected
 
 
 def test_subpath():
@@ -50,6 +111,53 @@ def test_subpath():
     assert subpath("results/foo/test.txt", ancestor=1) == "results/foo"
     assert subpath("results/foo/test.txt", ancestor=2) == "results"
     assert subpath("results/foo/test.txt", ancestor=3) == "."
+
+
+def test_branch_with_numpy_without_pandas(monkeypatch):
+    np = pytest.importorskip("numpy")
+    monkeypatch.delitem(sys.modules, "pandas", raising=False)
+
+    assert branch("sample", cases={"sample": "result.txt"}) == "result.txt"
+    for value in (
+        "sample",
+        b"sample",
+        np.str_("sample"),
+        Decimal("NaN"),
+        np.void(b"x"),
+        [1],
+        None,
+    ):
+        assert not is_pandas_numpy_na(value)
+    for value in (
+        float("nan"),
+        np.float64("nan"),
+        np.datetime64("NaT", "s"),
+        np.timedelta64("NaT", "s"),
+    ):
+        assert is_pandas_numpy_na(value)
+    assert not is_pandas_numpy_na(1)
+
+
+@pytest.mark.parametrize("key", [False, 0, "", None])
+def test_branch_cases_preserves_falsey_keys(key):
+    assert branch(key, cases={key: "found"}) == "found"
+    assert branch(lambda wildcards: key, cases={key: "found"})(Wildcards()) == "found"
+    assert branch(key, cases={}, otherwise="fallback") == "fallback"
+    with pytest.raises(KeyError, match="not found"):
+        branch(key, cases={})
+
+
+def test_branch_defers_callable_case_values():
+    wildcards = Wildcards(fromdict={"sample": "example"})
+    result = branch("selected", cases={"selected": lambda wc: f"{wc.sample}.txt"})
+    assert callable(result)
+    assert result(wildcards) == "example.txt"
+
+    result = branch(
+        "selected", cases={"selected": "found", "other": lambda wc: wc.sample}
+    )
+    assert callable(result)
+    assert result(wildcards) == "found"
 
 
 def test_is_local_file_detects_local_paths():
@@ -151,6 +259,37 @@ def test_profile_parse():
         .evaluate(None, None, None, None, None, None)
         .value
         == "42"
+    )
+
+
+@pytest.mark.parametrize(
+    "name,key", [("runtime", "runtime"), ("mem", "mem_mb"), ("disk", "disk_mb")]
+)
+def test_set_resources_dict_expression(name, key):
+    expr = "[{8: 1}.get(threads, 30), 10080][attempt - 1]"
+    parsed = parse_set_resources([f"a:{name}={expr}"])
+    resource = parsed["a"][key]
+    for threads, attempt, expected in [(1, 1, 30), (8, 1, 1), (8, 2, 10080)]:
+        value = resource.evaluate(
+            wildcards=None,
+            input=[],
+            attempt=attempt,
+            threads=threads,
+            rulename="a",
+            async_run=None,
+        ).value
+        assert value == expected
+
+
+@pytest.mark.parametrize(
+    "name,value,unit",
+    [("runtime", "{invalid", "minutes"), ("mem", "{unit}", "size in MB")],
+)
+def test_invalid_resource_value_preserves_braces(name, value, unit):
+    with pytest.raises(WorkflowError) as exc:
+        Resource.parse_human_friendly(name, value)
+    assert str(exc.value) == (
+        f"Resource '{name}' with value {value!r} could not be parsed as {unit}"
     )
 
 
@@ -300,3 +439,180 @@ def test_job_rate_limiter_time_until_free(monkeypatch):
     now[0] = 110.0
     assert limiter.get_free_jobs() == 1
     assert limiter.time_until_free() == 4
+
+
+def _stat_calls(monkeypatch, tmp_path):
+    """Count the os.stat and os.lstat calls on the paths under tmp_path."""
+    calls = Counter()
+    for name in ("stat", "lstat"):
+
+        def counting(path, *args, _orig=getattr(os, name), **kwargs):
+            """Count the call if path is under tmp_path, then make it."""
+            if isinstance(path, (str, os.PathLike)):
+                path_str = os.fspath(path)
+                if isinstance(path_str, str) and path_str.startswith(str(tmp_path)):
+                    calls[os.path.relpath(path_str, tmp_path)] += 1
+            return _orig(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, counting)
+    return calls
+
+
+def _rule_without_iocache():
+    iocache = IOCache(0)
+    iocache.deactivate()
+    return SimpleNamespace(
+        workflow=SimpleNamespace(iocache=iocache),
+        pathvars=SimpleNamespace(apply=lambda path: path),
+    )
+
+
+def _check_output_mtime(tmp_path, inputs, outputs, iofile=_IOFile):
+    rule = _rule_without_iocache()
+    job = SimpleNamespace(
+        input=[iofile(str(tmp_path / f), rule) for f in inputs], rule=None
+    )
+    expanded_output = [iofile(str(tmp_path / f), rule) for f in outputs]
+    asyncio.run(DAG.check_output_mtime(None, job, expanded_output))
+
+
+def test_check_output_mtime_without_output_reads_no_input(tmp_path, monkeypatch):
+    (tmp_path / "a").write_text("a")
+    (tmp_path / "b").write_text("b")
+    calls = _stat_calls(monkeypatch, tmp_path)
+
+    # e.g. a target rule aggregating many inputs: nothing to compare
+    _check_output_mtime(tmp_path, ["a", "b"], [])
+
+    assert not calls
+
+
+def test_check_output_mtime_detects_older_output(tmp_path, monkeypatch):
+    (tmp_path / "in").write_text("in")
+    (tmp_path / "out").write_text("out")
+    mtime = os.stat(tmp_path / "in").st_mtime
+    os.utime(tmp_path / "out", (mtime - 10, mtime - 10))
+    calls = _stat_calls(monkeypatch, tmp_path)
+
+    with pytest.raises(WorkflowError, match="older modification time"):
+        _check_output_mtime(tmp_path, ["in"], ["out"])
+    # a single stat call per regular file
+    assert calls == {"in": 1, "out": 1}
+
+
+def _local_mtime_reference(f):
+    """The existence and mtime checks that local_mtime_if_exists combines."""
+
+    async def reference():
+        """Check exists_local(), then read mtime_uncached(skip_storage=True)."""
+        if not await f.exists_local():
+            return None
+        return (await f.mtime_uncached(skip_storage=True)).local()
+
+    return reference()
+
+
+def _outcome(coro):
+    """Run coro and return its result, or the type and message of its exception."""
+    try:
+        return asyncio.run(coro)
+    except Exception as e:
+        return type(e), str(e)
+
+
+@pytest.mark.skipif(
+    ON_WINDOWS or os.geteuid() == 0,
+    reason="needs symlinks, FIFOs and permissions that apply (not root)",
+)
+@pytest.mark.parametrize(
+    "path,stat_calls",
+    [
+        ("file", 1),
+        ("missing", 1),
+        ("dir", 2),
+        ("dir_with_timestamp", 2),
+        ("link_to_file", 3),
+        ("link_to_dir", 4),
+        ("link_to_dir_with_timestamp", 4),
+        # one more call than a missing file: the link itself exists
+        ("broken_link", 2),
+        ("link_loop", 2),
+        ("fifo", 1),
+        ("unsearchable/file", 1),
+        ("file/child", 1),
+        ("null\x00byte", 1),
+        # error paths fall back to mtime_uncached for the error message
+        ("unsearchable_dir_with_timestamp", 4),
+        ("link_to_unsearchable_dir", 7),
+    ],
+)
+def test_local_mtime_if_exists_matches_reference(tmp_path, path, stat_calls):
+    """Same outcome as _local_mtime_reference, with the expected stat calls."""
+    (tmp_path / "file").write_text("file")
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir_with_timestamp").mkdir()
+    (tmp_path / "dir_with_timestamp" / ".snakemake_timestamp").write_text("")
+    os.utime(tmp_path / "dir_with_timestamp" / ".snakemake_timestamp", (1, 1))
+    (tmp_path / "link_to_file").symlink_to("file")
+    (tmp_path / "link_to_dir").symlink_to("dir")
+    (tmp_path / "link_to_dir_with_timestamp").symlink_to("dir_with_timestamp")
+    (tmp_path / "broken_link").symlink_to("missing")
+    (tmp_path / "link_loop").symlink_to("link_loop")
+    os.mkfifo(tmp_path / "fifo")
+    (tmp_path / "unsearchable").mkdir()
+    (tmp_path / "unsearchable" / "file").write_text("")
+    (tmp_path / "unsearchable_dir_with_timestamp").mkdir()
+    (tmp_path / "unsearchable_dir_with_timestamp" / ".snakemake_timestamp").write_text(
+        ""
+    )
+    (tmp_path / "link_to_unsearchable_dir").symlink_to(
+        "unsearchable_dir_with_timestamp"
+    )
+    os.chmod(tmp_path / "unsearchable", 0o600)
+    os.chmod(tmp_path / "unsearchable_dir_with_timestamp", 0o600)
+    f = _IOFile(str(tmp_path / path), _rule_without_iocache())
+    try:
+        expected = _outcome(_local_mtime_reference(f))
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            calls = _stat_calls(monkeypatch, tmp_path)
+            assert _outcome(f.local_mtime_if_exists()) == expected
+        assert sum(calls.values()) == stat_calls
+    finally:
+        os.chmod(tmp_path / "unsearchable", 0o700)
+        os.chmod(tmp_path / "unsearchable_dir_with_timestamp", 0o700)
+
+
+@skip_on_windows
+def test_check_output_mtime_reports_link_target_deleted_during_check(tmp_path):
+    class _TargetDeletedIOFile(_IOFile):
+        async def exists_local(self):
+            exists = await super().exists_local()
+            os.remove(tmp_path / "target")
+            return exists
+
+    (tmp_path / "target").write_text("target")
+    (tmp_path / "in").symlink_to("target")
+    (tmp_path / "out").write_text("out")
+
+    with pytest.raises(WorkflowError, match="although it existed before"):
+        _check_output_mtime(tmp_path, ["in"], ["out"], iofile=_TargetDeletedIOFile)
+
+
+def test_local_mtime_if_exists_does_not_hide_unexpanded_file():
+    f = _IOFile(lambda wildcards: "file", _rule_without_iocache())
+
+    with pytest.raises(ValueError):
+        asyncio.run(f.local_mtime_if_exists())
+
+
+def test_local_mtime_if_exists_skips_broken_reparse_point(tmp_path, monkeypatch):
+    # on Windows, os.lstat reports a junction as a directory with a reparse tag
+    class _BrokenJunctionIOFile(_IOFile):
+        async def exists_local(self):
+            return False
+
+    junction = SimpleNamespace(st_mode=stat.S_IFDIR, st_mtime=1.0, st_reparse_tag=1)
+    monkeypatch.setattr(os, "stat", lambda path, follow_symlinks=True: junction)
+    f = _BrokenJunctionIOFile(str(tmp_path / "junction"), _rule_without_iocache())
+
+    assert asyncio.run(f.local_mtime_if_exists()) is None
