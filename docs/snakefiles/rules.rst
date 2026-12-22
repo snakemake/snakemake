@@ -2595,6 +2595,8 @@ benchmarks the
 * `mean_load`: CPU load = CPU time (`cpu_usage`) divided by wall clock time (`s`),
 * `cpu_time`: CPU time user+system (seconds),
 
+Statistics that cannot be read on the current platform are reported as ``NA`` (e.g. `max_uss`, `max_pss`, `io_in` and `io_out` on macOS).
+
 Since version 8.11.0, it is possible to have extra benchmark metrics with the command ``--benchmark-extended``:
 
 * `jobid`: Internal job ID,
