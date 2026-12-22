@@ -1,0 +1,13 @@
+rule all:
+    input:
+        "out.txt",
+
+
+rule a:
+    output:
+        "out.txt",
+    params:
+        **config["params"],
+    run:
+        with open(output[0], "w") as out:
+            print(*params, file=out)

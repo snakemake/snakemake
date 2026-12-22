@@ -183,6 +183,7 @@ class DbPersistence(PersistenceBase):
                             raise
 
             ensure_column("software", "JSON")  # added in #3339
+            ensure_column("params_names", "JSON")  # added for #4447
 
     def _check_network_fs(self, parsed_url: URL, busy_timeout: int) -> bool:
         """
