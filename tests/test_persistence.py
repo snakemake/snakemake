@@ -306,6 +306,37 @@ class TestDirectoryStructure:
         p = _make_persistence(tmp_path)
         assert p.aux_path == tmp_path / ".snakemake" / "auxiliary"
 
+    def test_deleting_nested_record_keeps_base_dirs(self, tmp_path):
+        p = _make_persistence(tmp_path)
+        base = tmp_path / ".snakemake"
+        # Long enough that the encoded name is split into nested directories.
+        key = "results/" + "a" * 600
+
+        for subject in (base / "metadata", base / "incomplete"):
+            p._io_write(str(subject), {}, key)
+            assert any(d.is_dir() for d in subject.iterdir())
+
+            assert p._io_delete(str(subject), key)
+
+            assert subject.is_dir()
+            assert list(subject.iterdir()) == []
+
+    def test_migration_tolerates_concurrent_migration(self, tmp_path):
+        base = tmp_path / ".snakemake"
+        (base / "metadata").mkdir(parents=True)
+        indicator = base / "incomplete" / "migration_underway"
+
+        class ConcurrentlyMigrated(FilePersistence):
+            def migrate_v1_to_v2(self):
+                super().migrate_v1_to_v2()
+                # another process that migrates the same folder finishes first
+                indicator.unlink()
+
+        ConcurrentlyMigrated(dag=MagicMock(), path=base)
+
+        assert (base / "incomplete").is_dir()
+        assert not indicator.exists()
+
 
 class TestDeactivateCache:
     """Tests for cache deactivation."""
