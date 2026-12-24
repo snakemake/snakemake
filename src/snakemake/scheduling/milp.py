@@ -205,7 +205,9 @@ class Scheduler(SchedulerBase):
 
         try:
             status = self._solve_ilp(prob, time_limit=10)
-        except PulpSolverError as e:
+        except (PulpSolverError, OSError) as e:
+            # An OSError occurs if the solver binary is present but cannot be
+            # launched, e.g. because it was built for another CPU architecture.
             self._technical_failure = True
             self.logger.warning(
                 "Failed to solve scheduling problem with ILP solver, falling back to "
