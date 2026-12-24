@@ -672,11 +672,22 @@ class Job(
         """Return oldest output file."""
 
         async def get_mtime(f):
-            if await f.exists():
-                mtime = await f.mtime()
-                return mtime.local_or_storage()
-            else:
-                return None
+            try:
+                if await f.exists():
+                    mtime = await f.mtime()
+                    return mtime.local_or_storage()
+            except FileNotFoundError:
+                # The file (e.g. a temp output) was deleted between the
+                # existence check and retrieving its mtime.
+                pass
+            except WorkflowError:
+                # mtime_uncached() reports a file deleted after the
+                # existence check as a WorkflowError. Treat it as missing,
+                # but let other errors (e.g. missing read permissions on a
+                # file that still exists) propagate.
+                if await f.exists():
+                    raise
+            return None
 
         async with asyncio.TaskGroup() as tg:
             tasks = [tg.create_task(get_mtime(f)) for f in self.output]
@@ -686,12 +697,13 @@ class Job(
 
         mintime = min(mintimes) if mintimes else None
 
-        if self.benchmark and await self.benchmark.exists():
-            mintime_benchmark = (await self.benchmark.mtime()).local_or_storage()
-            if mintime is not None:
-                return min(mintime, mintime_benchmark)
-            else:
-                return mintime_benchmark
+        if self.benchmark:
+            mintime_benchmark = await get_mtime(self.benchmark)
+            if mintime_benchmark is not None:
+                if mintime is not None:
+                    return min(mintime, mintime_benchmark)
+                else:
+                    return mintime_benchmark
 
         return mintime
 
