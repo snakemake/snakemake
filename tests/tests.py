@@ -4340,3 +4340,22 @@ def test_module_hook_logfile():
         hook_log = Path(tmpdir) / "hook_log.txt"
         assert hook_log.exists(), "the module onsuccess hook did not run"
         assert hook_log.read_text().strip().endswith(".snakemake.log")
+
+
+@skip_on_windows
+def test_ilp_solver_cannot_be_launched(monkeypatch, tmp_path, capfd):
+    # A solver binary can exist and be marked executable, but still not run on
+    # this machine, e.g. because it was built for another CPU architecture. In
+    # that case, launching it raises an OSError, see
+    # https://github.com/snakemake/snakemake/issues/3007
+    import pulp
+
+    cbc = tmp_path / "cbc"
+    cbc.write_bytes(b"\x00not a binary for this platform")
+    cbc.chmod(0o755)
+    monkeypatch.setattr(pulp.PULP_CBC_CMD, "pulp_cbc_path", str(cbc))
+    run(
+        dpath("test_ilp_solver_cannot_be_launched"),
+        scheduler_ilp_solver="PULP_CBC_CMD",
+    )
+    assert "falling back to greedy scheduler" in capfd.readouterr().err

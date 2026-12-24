@@ -1,0 +1,10 @@
+rule all:
+    input:
+        "out.txt",
+
+
+rule make:
+    output:
+        "out.txt",
+    shell:
+        "echo ok > {output}"
