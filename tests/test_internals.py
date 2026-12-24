@@ -616,3 +616,59 @@ def test_local_mtime_if_exists_skips_broken_reparse_point(tmp_path, monkeypatch)
     f = _BrokenJunctionIOFile(str(tmp_path / "junction"), _rule_without_iocache())
 
     assert asyncio.run(f.local_mtime_if_exists()) is None
+
+
+def test_output_mintime_ignores_output_deleted_during_check():
+    from snakemake.jobs import Job
+
+    class DeletedOutput:
+        async def exists(self):
+            return True
+
+        async def mtime(self):
+            raise FileNotFoundError("temp output deleted")
+
+    class ExistingOutput:
+        async def exists(self):
+            return True
+
+        async def mtime(self):
+            return SimpleNamespace(local_or_storage=lambda: 42.0)
+
+    job = SimpleNamespace(
+        output=[DeletedOutput(), ExistingOutput()], benchmark=DeletedOutput()
+    )
+
+    assert asyncio.run(Job.output_mintime.fget(job)) == 42.0
+
+    job = SimpleNamespace(output=[DeletedOutput()], benchmark=None)
+    assert asyncio.run(Job.output_mintime.fget(job)) is None
+
+    class DeletedWorkflowErrorOutput:
+        # mtime_uncached() wraps the deletion race in a WorkflowError;
+        # by the time it is handled, the file is gone.
+        def __init__(self):
+            self.exists_calls = 0
+
+        async def exists(self):
+            self.exists_calls += 1
+            return self.exists_calls == 1
+
+        async def mtime(self):
+            raise WorkflowError("deleted while Snakemake was running")
+
+    job = SimpleNamespace(
+        output=[DeletedWorkflowErrorOutput(), ExistingOutput()], benchmark=None
+    )
+    assert asyncio.run(Job.output_mintime.fget(job)) == 42.0
+
+    class UnreadableOutput:
+        async def exists(self):
+            return True
+
+        async def mtime(self):
+            raise WorkflowError("missing read permissions")
+
+    job = SimpleNamespace(output=[UnreadableOutput()], benchmark=None)
+    with pytest.raises(ExceptionGroup):
+        asyncio.run(Job.output_mintime.fget(job))
