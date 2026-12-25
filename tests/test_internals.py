@@ -441,6 +441,64 @@ def test_job_rate_limiter_time_until_free(monkeypatch):
     assert limiter.time_until_free() == 4
 
 
+def test_job_rate_limit_logging_not_repeated(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(job_scheduler, "time", SimpleNamespace(time=lambda: now[0]))
+
+    info_messages = []
+    debug_messages = []
+    monkeypatch.setattr(
+        job_scheduler,
+        "logger",
+        SimpleNamespace(
+            info=info_messages.append,
+            debug=debug_messages.append,
+        ),
+    )
+
+    jobs = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
+    scheduler = SimpleNamespace(
+        workflow=SimpleNamespace(async_run=lambda coro: None),
+        validate_job=lambda job: None,
+        update_input_sizes=lambda jobs: None,
+        _lock=threading.Lock(),
+        resources={"_cores": 4, "_job_count": 4},
+        remaining_jobs=jobs,
+        _input_sizes={},
+        _job_selector=lambda avail, rem, res, sizes: avail[: res["_job_count"]],
+        update_available_resources=lambda selected: None,
+        job_rate_limiter=JobRateLimiter(MaxJobsPerTimespan(1, "1s")),
+        _rate_limited=False,
+        _rate_limited_logged=False,
+    )
+
+    select = partial(JobScheduler.job_selector, scheduler)
+
+    # First slot used; repeated checks while saturated log INFO only once
+    assert len(select(jobs)) == 1
+    assert select(jobs) == set()
+    assert select(jobs) == set()
+    assert info_messages == ["Job rate limit reached, waiting for free slots."]
+    assert debug_messages.count("Job rate limit reached, waiting for free slots.") == 1
+
+    # Continuous saturation across the next window does not repeat INFO every second
+    now[0] = 101.0
+    assert len(select(jobs)) == 1
+    assert select(jobs) == set()
+    assert len(info_messages) == 1
+    assert debug_messages.count("Job rate limit reached, waiting for free slots.") == 2
+
+    # Once rate limiting clears (fewer selected than free slots), a later burst logs INFO again
+    now[0] = 102.0
+    assert select([]) == []
+    assert not scheduler._rate_limited
+    assert not scheduler._rate_limited_logged
+
+    assert len(select(jobs)) == 1
+    assert select(jobs) == set()
+    assert len(info_messages) == 2
+
+
 def _stat_calls(monkeypatch, tmp_path):
     """Count the os.stat and os.lstat calls on the paths under tmp_path."""
     calls = Counter()

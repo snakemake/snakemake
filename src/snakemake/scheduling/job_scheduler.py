@@ -130,6 +130,7 @@ class JobScheduler(JobSchedulerExecutorInterface):
         self._run_performed = None
         self._input_sizes = {}
         self._rate_limited = False
+        self._rate_limited_logged = False
         self._pending_reevaluations = set()
 
         if workflow.remote_execution_settings.immediate_submit:
@@ -295,6 +296,8 @@ class JobScheduler(JobSchedulerExecutorInterface):
 
                 # continue if no new job needs to be executed
                 if not needrun:
+                    self._rate_limited = False
+                    self._rate_limited_logged = False
                     if self.workflow.dag.has_unfinished_queue_input_jobs():
                         logger.info("Waiting for queue input...")
                         # schedule a reevaluation in 10 seconds
@@ -659,7 +662,11 @@ class JobScheduler(JobSchedulerExecutorInterface):
         n_free_jobs = self.job_rate_limiter.get_free_jobs()
         if n_free_jobs == 0:
             self._rate_limited = True
-            logger.info("Job rate limit reached, waiting for free slots.")
+            if not self._rate_limited_logged:
+                logger.info("Job rate limit reached, waiting for free slots.")
+                self._rate_limited_logged = True
+            else:
+                logger.debug("Job rate limit reached, waiting for free slots.")
             return set()
         else:
             self.resources["_job_count"] = n_free_jobs
@@ -667,6 +674,8 @@ class JobScheduler(JobSchedulerExecutorInterface):
             # update job rate limiter
             self.job_rate_limiter.register_jobs(len(selected))
             self._rate_limited = len(selected) >= n_free_jobs
+            if not self._rate_limited:
+                self._rate_limited_logged = False
             return selected
 
     def update_available_resources(self, selected_jobs):
