@@ -14,6 +14,7 @@ from snakemake.io.flags import DefaultFlags
 from snakemake.path_modifier import PathModifier
 from snakemake import wrapper
 from snakemake.pathvars import Pathvars
+from snakemake.sourcecache import SourceFile
 
 
 def get_name_modifier_func(rules: List[str], name_modifier=None):
@@ -108,11 +109,14 @@ class ModuleInfo:
 
     def get_snakefile(self):
         if self.meta_wrapper:
-            for snakefile in ("/meta_wrapper.smk", "/test/Snakefile"):
-                path = wrapper.get_path(
-                    self.meta_wrapper + snakefile,
-                    self.workflow.workflow_settings.wrapper_prefix,
-                )
+            for snakefile in ("meta_wrapper.smk", "test/Snakefile"):
+                if isinstance(self.meta_wrapper, SourceFile):
+                    path = self.meta_wrapper.join(snakefile)
+                else:
+                    path = wrapper.get_path(
+                        f"{self.meta_wrapper}/{snakefile}",
+                        self.workflow.workflow_settings.wrapper_prefix,
+                    )
                 if self.workflow.sourcecache.exists(path):
                     return path
             raise WorkflowError(
@@ -130,7 +134,9 @@ class ModuleInfo:
         from packaging.version import Version
 
         if self.meta_wrapper:
-            if wrapper.is_url(self.meta_wrapper):
+            if isinstance(self.meta_wrapper, SourceFile) or wrapper.is_url(
+                self.meta_wrapper
+            ):
                 # no wrapper tag replacement, use meta-wrapper as is
                 return None
             tag = self.meta_wrapper.split("/", 1)[0]

@@ -3,7 +3,7 @@ import logging
 import os
 from pathlib import Path
 import tempfile
-from unittest.mock import patch, sentinel
+from unittest.mock import Mock, patch, sentinel
 
 import git
 import pytest
@@ -40,6 +40,27 @@ def git_repo(tmp_path):
     repo.index.commit("add files")
     yield repo
     repo.close()
+
+
+@pytest.mark.parametrize("filename", ["meta_wrapper.smk", "test/Snakefile"])
+def test_gitlab_meta_wrapper(filename):
+    from snakemake.modules import ModuleInfo
+
+    source = GitlabFile(
+        repo="owner/repo", path="meta/tool", tag="1.0.0", host="host.com"
+    )
+    workflow = Mock()
+    workflow.sourcecache.exists.side_effect = (
+        lambda file: file.path == f"meta/tool/{filename}"
+    )
+    module = ModuleInfo(workflow, "tool", pathvars=None, meta_wrapper=source)
+
+    snakefile = module.get_snakefile()
+    assert isinstance(snakefile, GitlabFile)
+    assert snakefile.host == source.host
+    assert snakefile.repo == source.repo
+    assert snakefile.tag == source.tag
+    assert module.get_wrapper_tag() is None
 
 
 def test_gitlabfile_host_propagation():
