@@ -1,0 +1,27 @@
+inputflags:
+    access.sequential
+
+
+rule all:
+    input:
+        "final.txt"
+
+
+rule produce:
+    output:
+        "intermediate.txt"
+    group:
+        "example"
+    shell:
+        "test ! -L {output}; printf 'fresh\\n' > {output}"
+
+
+rule consume:
+    input:
+        "intermediate.txt"
+    output:
+        "final.txt"
+    group:
+        "example"
+    shell:
+        "cat {input} > {output}"
