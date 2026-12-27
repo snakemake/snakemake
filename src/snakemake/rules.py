@@ -942,15 +942,19 @@ class Rule(RuleInterface):
 
     def expand_params(self, wildcards, input, output, job, omit_callable=False):
         def concretize_param(p, wildcards, is_from_callable, incomplete):
-            if not is_from_callable:
-                if isinstance(p, str):
-                    return apply_wildcards(p, wildcards)
-                if isinstance(p, list):
-                    return [
-                        (apply_wildcards(v, wildcards) if isinstance(v, str) else v)
-                        for v in p
-                    ]
-            return p
+            if is_from_callable:
+                return p
+
+            def expand_value(value):
+                if isinstance(value, Path):
+                    return Path(apply_wildcards(str(value), wildcards))
+                if isinstance(value, str):
+                    return apply_wildcards(value, wildcards)
+                return value
+
+            if isinstance(p, list):
+                return [expand_value(value) for value in p]
+            return expand_value(p)
 
         def handle_incomplete_checkpoint(exception):
             """If checkpoint is incomplete, target it such that it is completed

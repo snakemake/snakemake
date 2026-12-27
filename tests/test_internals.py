@@ -7,6 +7,7 @@ import threading
 from collections import Counter, namedtuple
 from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 from snakemake.cli import parse_set_resources
@@ -51,6 +52,25 @@ def test_shell_uses_threads_from_script_context(monkeypatch):
     call_shell()
 
     assert captured_env["OMP_NUM_THREADS"] == "4"
+
+
+def test_expand_path_params():
+    from snakemake.rules import Rule
+
+    rule = Rule("test", workflow=None, lineno=1, snakefile="Snakefile")
+    database = Path("resources") / "{db}" / "{db}"
+    rule.set_params(
+        database=database,
+        mixed=[database, "{db}", 1],
+        literal=lambda wildcards: database,
+    )
+
+    params, _ = rule.expand_params({"db": "ref"}, rule.input, rule.output, job=None)
+
+    expected = Path("resources") / "ref" / "ref"
+    assert params.database == expected
+    assert params.mixed == [expected, "ref", 1]
+    assert params.literal == database
 
 
 def test_param_store_namedtuple_roundtrip():
