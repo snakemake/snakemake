@@ -341,7 +341,7 @@ class HostedGitRepo:
                 if do_rmtree:
                     shutil.rmtree(
                         tmpdir,
-                        onexc=lambda _, path, exc: logger.warning(
+                        onerror=lambda _, path, exc: logger.warning(  # maintain py3.11 compat
                             f"Failed to remove broken git repo file {path}: {exc}"
                         ),
                     )
