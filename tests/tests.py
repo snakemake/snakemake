@@ -3101,6 +3101,14 @@ def test_workflow_profile_relative_path():
     )
 
 
+@skip_on_windows  # OS agnostic
+def test_snakefile_dunder_name():
+    # The workflow's own Snakefile must keep snakemake.workflow's module name,
+    # so that sys.modules[__name__] resolves, while a module: directive still
+    # namespaces its own Snakefile. Both are asserted inside the test workflow.
+    run(dpath("test_snakefile_dunder_name"))
+
+
 @skip_on_windows  # not platform dependent
 def test_workflow_profile_relative_filename():
     run(

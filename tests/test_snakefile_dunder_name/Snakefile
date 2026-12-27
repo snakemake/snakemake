@@ -1,0 +1,19 @@
+import sys
+
+# The workflow's own Snakefile keeps the module name of snakemake.workflow, so
+# that sys.modules[__name__] resolves (issue #3887).
+assert __name__ == "snakemake.workflow", f"__name__ is {__name__!r}"
+assert sys.modules[__name__] is not None
+
+
+rule all:
+    input:
+        "name.txt",
+        "mod_name.txt",
+
+
+module other:
+    snakefile: "mod/Snakefile"
+
+
+use rule * from other as other_*

@@ -1,0 +1,16 @@
+# A module, in contrast, is namespaced after the module directive.
+assert __name__ == "other", f"module __name__ is {__name__!r}"
+
+
+rule write_name:
+    output:
+        "mod_name.txt",
+    shell:
+        "echo other > {output}"
+
+
+rule write_main:
+    output:
+        "name.txt",
+    shell:
+        "echo ok > {output}"

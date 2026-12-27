@@ -211,7 +211,12 @@ class WorkflowModifier:
                 # the first module modifier of workflow
                 self.parent_modifier = None
             self.globals = globals
-            self.globals["__name__"] = namespace
+            if namespace is not None:
+                # Only a `module:` directive supplies a namespace. The workflow's
+                # own modifier is constructed without one (workflow.py), and it
+                # defaults to is_module=True, so assigning unconditionally left
+                # every Snakefile with __name__ set to None.
+                self.globals["__name__"] = namespace
             self.globals["rules"] = self.rule_proxies = rule_proxies or Rules()
             self.globals["checkpoints"] = self.globals[
                 "checkpoints"
