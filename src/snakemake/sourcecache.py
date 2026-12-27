@@ -331,10 +331,20 @@ class HostedGitRepo:
                 self._repo = Repo(self.repo_clone)
             except InvalidGitRepositoryError:
                 # atomic move
-                tmpdir = Path(tempfile.mkdtemp(prefix=f"{self.repo_clone}.dirty."))
-                os.rename(self.repo_clone, tmpdir / "repo")
-                shutil.rmtree(tmpdir, ignore_errors=True)
-                # cleanup
+                tmpdir = Path(tempfile.mkdtemp(dir=self.repo_clone.parent))
+                do_rmtree = True
+                try:
+                    os.rename(self.repo_clone, tmpdir / "repo")
+                except FileNotFoundError:
+                    # another process won the race to move the repo, so we can ignore this error
+                    do_rmtree = False
+                if do_rmtree:
+                    shutil.rmtree(
+                        tmpdir,
+                        onexc=lambda _, path, exc: logger.warning(
+                            f"Failed to remove broken git repo file {path}: {exc}"
+                        ),
+                    )
                 self._init_repo()
         else:
             self._init_repo()
