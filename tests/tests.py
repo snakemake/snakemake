@@ -1026,17 +1026,6 @@ def test_storage_call(s3_storage):
     )
 
 
-# TODO enable once storage directive is implemented
-# def test_storage_directive(s3_storage):
-#     prefix, settings = s3_storage
-
-#     run(
-#         dpath("test_storage_directive"),
-#         config={"s3_prefix": prefix},
-#         storage_provider_settings=settings,
-#     )
-
-
 def test_run_namedlist():
     run(dpath("test_run_namedlist"))
 
@@ -3395,6 +3384,47 @@ def test_access_patterns():
             SharedFSUsage.SOURCES,
         ],
     )
+
+
+@skip_on_windows
+def test_group_storage_does_not_retrieve_internal_outputs(tmp_path, monkeypatch):
+    workdir = tmp_path / "workflow"
+    shutil.copytree(dpath("test_group_storage_internal_output"), workdir)
+    storage = workdir / "fs-storage"
+    storage.mkdir()
+    (storage / "intermediate.txt").write_text("stale\n")
+
+    retrieved = []
+    retrieve_from_storage = _IOFile.retrieve_from_storage
+
+    async def record_retrieval(file):
+        retrieved.append(file.storage_object.print_query)
+        await retrieve_from_storage(file)
+
+    monkeypatch.setattr(_IOFile, "retrieve_from_storage", record_retrieval)
+
+    run(
+        dpath("test_group_storage_internal_output"),
+        tmpdir=workdir,
+        cluster=str(dpath("test_storage_localrule") / "qsub"),
+        default_storage_provider="fs",
+        default_storage_prefix="fs-storage",
+        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
+        local_storage_prefix=tmp_path / "localjobs",
+        shared_fs_usage=[
+            SharedFSUsage.PERSISTENCE,
+            SharedFSUsage.SOURCE_CACHE,
+            SharedFSUsage.SOURCES,
+            SharedFSUsage.STORAGE_LOCAL_COPIES,
+        ],
+        forceall=True,
+        check_results=False,
+        cleanup=False,
+    )
+
+    assert "fs-storage/intermediate.txt" not in retrieved
+    assert (storage / "intermediate.txt").read_text() == "fresh\n"
+    assert (storage / "final.txt").read_text() == "fresh\n"
 
 
 @skip_on_windows  # OS agnostic

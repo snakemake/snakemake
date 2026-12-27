@@ -27,6 +27,8 @@ dist/
 .ropeproject
 .test*
 tests/test*/*
+!tests/test_*/Snakefile
+!tests/test_*/expected-results/*
 playground/*
 tutorial/*
 

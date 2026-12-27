@@ -9,12 +9,27 @@ from snakemake_interface_executor_plugins.settings import ExecMode
 import snakemake.api  # noqa: F401
 from snakemake.dag import DAG
 from snakemake.io import AnnotatedString, flag
+from snakemake.io.flags.access_patterns import AccessPattern
+from snakemake.jobs import GroupJob
 from snakemake.scheduling.job_scheduler import JobScheduler
 
 
 def _make_tempfile(name):
     """Create an AnnotatedString flagged as temp for use in tests."""
     return flag(name, "temp")
+
+
+class StorageFile(AnnotatedString):
+    def __init__(self, name):
+        super().__init__(name)
+        self.is_storage = True
+        self.storage_object = MagicMock()
+        self.storage_object.print_query = name
+        self.exists_in_storage = AsyncMock(return_value=True)
+        self.retrieve_from_storage = AsyncMock()
+
+    def access_pattern(self):
+        return AccessPattern.SEQUENTIAL
 
 
 @pytest.fixture()
@@ -163,6 +178,64 @@ def test_handle_temp_yields_output_iofile_with_temp_flag(mock_dag):
     # The yielded file must be the OUTPUT object (has temp flag)
     assert results[0] is output_file
     assert results[0].flags.get("temp") is True
+
+
+@pytest.mark.parametrize("also_missing_internal", [False, True])
+def test_retrieve_storage_inputs_skips_batch_outputs(mock_dag, also_missing_internal):
+    internal = StorageFile("internal")
+    other_batch_output = StorageFile("other-batch-output")
+    external = StorageFile("external")
+    before_update = StorageFile("before-update")
+    before_update.flags["before_update"] = True
+    norun_output = StorageFile("norun-output")
+    producer = MagicMock(is_norun=False, input=[], output=[StorageFile("internal")])
+    consumer = MagicMock(
+        is_norun=False,
+        input=[internal, other_batch_output, external, before_update, norun_output],
+        output=[],
+    )
+    group = MagicMock(spec=GroupJob)
+    group.jobs = [consumer, producer]
+    updated_output = StorageFile("before-update")
+    updated_output.flags["update"] = True
+    other_producer = MagicMock(
+        is_norun=False, input=[], output=[other_batch_output, updated_output]
+    )
+    norun = MagicMock(is_norun=True, input=[], output=[norun_output])
+    mock_dag.is_external_input = MagicMock(return_value=True)
+
+    asyncio.run(
+        mock_dag.retrieve_storage_inputs(
+            [group, other_producer, norun], also_missing_internal=also_missing_internal
+        )
+    )
+
+    internal.retrieve_from_storage.assert_not_awaited()
+    other_batch_output.retrieve_from_storage.assert_not_awaited()
+    external.retrieve_from_storage.assert_awaited_once()
+    norun_output.retrieve_from_storage.assert_awaited_once()
+    before_update.retrieve_from_storage.assert_awaited_once()
+    assert before_update.storage_object.is_ondemand_eligible is False
+    assert external.storage_object.is_ondemand_eligible is True
+
+
+@pytest.mark.parametrize("also_missing_internal", [False, True])
+def test_retrieve_storage_inputs_keeps_existing_internal_inputs(
+    mock_dag, also_missing_internal
+):
+    previous_output = StorageFile("previous-output")
+    consumer = MagicMock(is_norun=False, input=[previous_output], output=[])
+    mock_dag.is_external_input = MagicMock(return_value=False)
+
+    asyncio.run(
+        mock_dag.retrieve_storage_inputs(
+            [consumer], also_missing_internal=also_missing_internal
+        )
+    )
+
+    assert previous_output.retrieve_from_storage.await_count == int(
+        also_missing_internal
+    )
 
 
 @pytest.mark.parametrize("file_flag", ["pipe", "service", "nodelocal"])

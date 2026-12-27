@@ -380,27 +380,34 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         self, jobs: List[Union[Job, GroupJob]], also_missing_internal=False
     ):
 
+        inner_jobs = [
+            inner_job
+            for job in jobs
+            for inner_job in (job.jobs if isinstance(job, GroupJob) else [job])
+        ]
+        produced_files = {
+            f for job in inner_jobs if not job.is_norun for f in job.output
+        }
         to_retrieve = defaultdict(list)
-        for job in jobs:
-            if isinstance(job, GroupJob):
-                inner_jobs = job.jobs
-            else:
-                inner_jobs = [job]
-            for inner_job in inner_jobs:
-                for f in inner_job.input:
-                    if (
-                        f.is_storage
-                        and not inner_job.is_norun
-                        and (
-                            # if f exists in storage, retrieve below will check if it is
-                            # newer than an eventual local copy
-                            (also_missing_internal and await f.exists_in_storage())
-                            or self.is_external_input(
-                                f, inner_job, not_needrun_is_external=True
-                            )
-                        )
-                    ):
-                        to_retrieve[f].append(f.access_pattern())
+        to_retrieve_as_copy = set()
+        for job in inner_jobs:
+            for f in job.input:
+                if (
+                    f.is_storage
+                    and not job.is_norun
+                    and (f not in produced_files or is_flagged(f, "before_update"))
+                    and (
+                        # if f exists in storage, retrieve below will check if it is
+                        # newer than an eventual local copy
+                        (also_missing_internal and await f.exists_in_storage())
+                        or self.is_external_input(f, job, not_needrun_is_external=True)
+                    )
+                ):
+                    to_retrieve[f].append(f.access_pattern())
+                    if f in produced_files:
+                        # before_update inputs must not be symlinked to a storage
+                        # object that will be updated or replaced by this batch.
+                        to_retrieve_as_copy.add(f)
 
         if to_retrieve:
             try:
@@ -411,10 +418,9 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         # jobs access the same file, we should download it.
                         # Otherwise, it is eligible for on-demand retrieval (i.e.
                         # mounting or symlinking it from whatever network storage).
-                        # This information is passed to the storage plugin via the
-                        # attribute is_ondemand_eligible.
                         f.storage_object.is_ondemand_eligible = (
-                            len(file_access_patterns) == 1
+                            f not in to_retrieve_as_copy
+                            and len(file_access_patterns) == 1
                             and AccessPattern.RANDOM not in file_access_patterns
                             and AccessPattern.MULTI not in file_access_patterns
                             and None not in file_access_patterns
