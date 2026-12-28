@@ -70,7 +70,7 @@ def canonicalize_value(value: Any) -> Any:
             pass
         return value
     except Exception as e:
-        raise WorkflowError("Failed to canonicalize value", e) from None
+        raise WorkflowError(f"Failed to canonicalize value {repr(value)}", e) from None
 
 
 class ReportHref:
