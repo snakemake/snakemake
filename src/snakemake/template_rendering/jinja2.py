@@ -7,9 +7,9 @@ class Jinja2Renderer(TemplateRenderer):
         import jinja2
 
         try:
-            with open(self.input_file, "r") as infile:
+            with open(self.input_file, "r", encoding="utf-8") as infile:
                 template = jinja2.Template(infile.read())
-            with open(self.output_file, "w") as outfile:
+            with open(self.output_file, "w", encoding="utf-8") as outfile:
                 outfile.write(template.render(**self.variables))
         except Exception as e:
             raise WorkflowError("Failed to render jinja2 template.", e)

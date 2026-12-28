@@ -3393,6 +3393,7 @@ Consider the following example:
 Here, Snakemake will automatically use the specified template engine `Jinja2 <https://jinja.palletsprojects.com/>`_ to render the template given as input file into the given output file.
 The template_engine instruction has to be specified at the end of the rule.
 Template rendering rules may only have a single output file.
+Templates are read and rendered files are written as UTF-8.
 If the rule needs more than one input file, there has to be one input file called ``template``, pointing to the main template to be used for the rendering:
 
 .. code-block:: python
