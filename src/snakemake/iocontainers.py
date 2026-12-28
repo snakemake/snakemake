@@ -28,6 +28,7 @@ from typing import (
 )
 
 from snakemake.common.report import get_report_id
+from snakemake_interface_common.exceptions import WorkflowError
 
 PathLike = Union[str, Path, os.PathLike]
 
@@ -46,27 +47,30 @@ def is_namedtuple_instance(obj: Any) -> bool:
 
 
 def canonicalize_value(value: Any) -> Any:
-    if isinstance(value, bool):
-        return value
-    elif isinstance(value, Integral):
-        # convert e.g. numpy ints
-        return int(value)
-    elif isinstance(value, Real):
-        # convert e.g. numpy floats
-        if value == float("inf"):
-            return math.inf
-        elif value == float("-inf"):
-            return -math.inf
-        elif math.isnan(value):
-            return math.nan
     try:
-        import pandas as pd
+        if isinstance(value, bool):
+            return value
+        elif isinstance(value, Integral):
+            # convert e.g. numpy ints
+            return int(value)
+        elif isinstance(value, Real):
+            # convert e.g. numpy floats
+            if value == float("inf"):
+                return math.inf
+            elif value == float("-inf"):
+                return -math.inf
+            elif math.isnan(value):
+                return math.nan
+        try:
+            import pandas as pd
 
-        if pd is not None and pd.isna(value):
-            return None
-    except (ModuleNotFoundError, ImportError):
-        pass
-    return value
+            if pd is not None and pd.isna(value):
+                return None
+        except (ModuleNotFoundError, ImportError):
+            pass
+        return value
+    except Exception as e:
+        raise WorkflowError("Failed to canonicalize value", e) from None
 
 
 class ReportHref:
@@ -505,6 +509,7 @@ class ParamStore:
             )
         else:
             return canonicalize_value(data)
+        
 
     def unpack(self) -> Any:
         def recurse(data):
