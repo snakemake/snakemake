@@ -1715,6 +1715,10 @@ def expand(*args, **wildcard_values):
             str, Dict[str, Union[str, collections.abc.Iterable[str]]]
         ],
     ):
+        # A one-shot iterator may supply the same wildcard in several patterns.
+        # Keep its pairs only for this expansion, as deferred values can change.
+        iterator_pairs = {}
+
         def flatten(
             wildcard_values: Dict[str, Union[str, collections.abc.Iterable[str]]],
         ):
@@ -1727,7 +1731,13 @@ def expand(*args, **wildcard_values):
                     values: collections.abc.Iterable = [value]
                 else:
                     values = value
-                yield [(wildcard, value) for value in values]
+                if wildcard in iterator_pairs:
+                    yield iterator_pairs[wildcard]
+                    continue
+                pairs = [(wildcard, v) for v in values]
+                if isinstance(values, collections.abc.Iterator):
+                    iterator_pairs[wildcard] = pairs
+                yield pairs
 
         # string.Formatter does not fully support AnnotatedString (flags are discarded)
         # so, if they exist, need to be copied

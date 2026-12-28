@@ -28,6 +28,21 @@ def test_simple_expand():
     ]
 
 
+def test_expand_reuses_iterator_across_patterns():
+    assert expand(["{a}.txt", "{a}.csv"], a=map(str, [1, 2])) == [
+        "1.txt",
+        "2.txt",
+        "1.csv",
+        "2.csv",
+    ]
+
+
+def test_expand_reuses_deferred_iterator_per_call():
+    files = expand(["{a}.txt", "{a}.csv"], a=lambda wildcards: iter(wildcards))
+    assert files(["one"]) == ["one.txt", "one.csv"]
+    assert files(["two"]) == ["two.txt", "two.csv"]
+
+
 def test_allow_missing():
     # single filepattern
     assert expand("{a}_{b}.out", allow_missing=True) == ["{a}_{b}.out"]
