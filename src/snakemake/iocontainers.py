@@ -509,7 +509,6 @@ class ParamStore:
             )
         else:
             return canonicalize_value(data)
-        
 
     def unpack(self) -> Any:
         def recurse(data):
