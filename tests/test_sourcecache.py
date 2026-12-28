@@ -356,7 +356,6 @@ def test_hosted_git_repo_initial_clone(git_repo, tmp_path, invalid_cache):
         )
         == git_repo.head.commit.hexsha
     )
-    assert not hosted_repo._existed_before
     assert hosted_repo._fetched
     assert not (repo_clone / "stale").exists()
     assert list(repo_clone.parent.iterdir()) == [repo_clone]
@@ -381,7 +380,6 @@ def test_hosted_git_repo_reuses_existing_clone(git_repo, tmp_path):
         )
         == git_repo.head.commit.hexsha
     )
-    assert hosted_repo._existed_before
     assert not hosted_repo._fetched
     hosted_repo.repo.close()
 
