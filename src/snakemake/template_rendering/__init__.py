@@ -73,7 +73,7 @@ def render_template(engine, run_args, config):
 
 
 def check_template_output(job):
-    with open(job.output[0]) as out:
+    with open(job.output[0], encoding="utf-8") as out:
         for l in out:
             for f in job.input:
                 if f.is_storage and f in l:

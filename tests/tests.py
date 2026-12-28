@@ -2746,6 +2746,10 @@ def test_template_engine():
     run(dpath("test_template_engine"))
 
 
+def test_template_engine_utf8():
+    run(dpath("test_template_engine_utf8"))
+
+
 def test_groupid_expand_local():
     run(dpath("test_groupid_expand"))
 
