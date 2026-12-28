@@ -85,7 +85,7 @@ The `DAG` class (`snakemake/dag.py <https://github.com/snakemake/snakemake/blob/
 
 Persistence
 """""""""""
-The `Persistence` class (`snakemake/persistence.py <https://github.com/snakemake/snakemake/blob/main/src/snakemake/persistence.py>`__) manages the persistent storage of metadata and provenance information. The `Persistence` class interacts with the `Workflow` and `DAG` classes to manage workflow state.
+The `Persistence` class (`snakemake/persistence/__init__.py <https://github.com/snakemake/snakemake/blob/main/src/snakemake/persistence/__init__.py>`__) manages the persistent storage of metadata and provenance information. The `Persistence` class interacts with the `Workflow` and `DAG` classes to manage workflow state.
 
 Each output file gets a ``MetadataRecord`` (``snakemake/persistence/__init__.py``).
 The file backend stores it as JSON, and the DB backend (``snakemake/persistence/db.py``) maps its fields to table columns.
@@ -94,7 +94,7 @@ Adding or changing a field of ``MetadataRecord`` or of one of the ORM classes in
 
 Scheduler
 """""""""
-The `Scheduler` class (`snakemake/scheduler.py <https://github.com/snakemake/snakemake/blob/main/src/snakemake/scheduler.py>`__) is responsible for scheduling jobs for execution. It uses the DAG to determine the order of job execution, taking into account resource constraints and job priorities. The `Scheduler` class interacts with the `Workflow`, `DAG`, and `Rule` classes to manage job scheduling.
+The `Scheduler` class (`snakemake/scheduling/job_scheduler.py <https://github.com/snakemake/snakemake/blob/main/src/snakemake/scheduling/job_scheduler.py>`__) is responsible for scheduling jobs for execution. It uses the DAG to determine the order of job execution, taking into account resource constraints and job priorities. The `Scheduler` class interacts with the `Workflow`, `DAG`, and `Rule` classes to manage job scheduling.
 
 PathModifier
 """"""""""""
