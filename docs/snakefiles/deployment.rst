@@ -247,7 +247,7 @@ Integrated Package Management
 -----------------------------
 
 Auxiliary packages for Snakemake and workflows
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The ``--with-pkgs`` and ``--workflow-with-pkgs`` options let Snakemake automatically install auxiliary Python packages using pip-compatible package specifications.
 Use ``--with-pkgs`` for packages needed by Snakemake itself, such as executor or storage plugins.
@@ -278,14 +278,200 @@ It is recommended to always specify a concrete pinned version (for global packag
 This allows to enforce updates by changing the profile.
 When using remote execution (like with SLURM) the respective global plugin packages should have a pinned version because they need to remain consistent between nodes.
 
+
+.. _software_directive:
+
 Per-rule software deployment
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 It is possible (and highly encouraged, see :ref:`snakefiles-best_practices`) to define isolated software environments per rule.
+Via `plugins <https://snakemake.github.io/snakemake-plugin-catalog/index.html>`__ various methods are supported.
+The canonical and most widely applicable methods are :ref:`Conda <deployment-conda>` and :ref:`containers <deployment-containers>`.
+Snakemake automatically deploys the requested software with the specified method, without requiring admin permissions and in a way that isolates the installation from the rest of the system.
+
+.. note::
+
+   The ``software:`` directive is available starting with Snakemake 9.x.
+   It provides a unified, composable way to specify software environments,
+   superseding the separate ``conda:``, ``container:``, and ``envmodules:``
+   directives.
+
+Each software deployment plugin provides a factory function that can be used to specify the required software environment for a rule.
+The available factory functions are determined by which plugins are loaded.
+Activate plugins via the CLI, e.g.:
+
+.. code-block:: bash
+
+    snakemake --sdm conda
+    snakemake --sdm conda apptainer
+    snakemake --sdm conda apptainer envmodules
+
+Basic usage
+~~~~~~~~~~~
+
+Use the ``software:`` directive with a plugin-provided factory function:
+
+.. code-block:: python
+
+    rule bwa_mapping:
+        input:
+            "genome.fa",
+            "reads.fq"
+        output:
+            "mapped.bam"
+        software:
+            conda(envfile="envs/bwa.yaml")
+        shell:
+            "bwa mem {input} | samtools view -Sbh - > {output}"
+
+This is equivalent to using the legacy ``conda:`` directive:
+
+.. code-block:: python
+
+    rule bwa_mapping:
+        input:
+            "genome.fa",
+            "reads.fq"
+        output:
+            "mapped.bam"
+        conda:
+            "envs/bwa.yaml"
+        shell:
+            "bwa mem {input} | samtools view -Sbh - > {output}"
+
+The ``software:`` directive also supports callables (like the legacy directives):
+
+.. code-block:: python
+
+    def get_envfile(wildcards):
+        return f"envs/{wildcards.tool}.yaml"
+
+    rule analysis:
+        output:
+            "result/{tool}.out"
+        software:
+            conda(envfile=get_envfile)
+        shell:
+            "analyze --output {output}"
+
+Composition with ``within``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``within`` keyword argument allows nesting one deployment method inside
+another. The most common pattern is deploying a conda environment **within**
+a container:
+
+.. code-block:: python
+
+    rule bwa_mapping:
+        input:
+            "genome.fa",
+            "reads.fq"
+        output:
+            "mapped.bam"
+        software: conda(envfile="envs/bwa.yaml", within=container(image="ubuntu:22.04"))
+        shell:
+            "bwa mem {input} | samtools view -Sbh - > {output}"
+
+When executed with ``--sdm conda apptainer``, Snakemake will:
+
+1. Pull the container image
+2. Create the conda environment from inside the container
+3. Execute the job inside the container with the conda environment activated
+
+This replaces the legacy pattern of combining ``conda:`` and ``container:``
+directives on the same rule.
+
+Fallback chains with ``or``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``or`` operator allows specifying fallback deployment methods.
+If the primary method is unavailable, Snakemake tries the next one:
+
+.. code-block:: python
+
+    rule bwa_mapping:
+        input:
+            "genome.fa",
+            "reads.fq"
+        output:
+            "mapped.bam"
+        software: envmodules("bio/bwa/0.7.9", "bio/samtools/1.9") or conda(envfile="envs/bwa.yaml")
+        shell:
+            "bwa mem {input} | samtools view -Sbh - > {output}"
+
+When executed with ``--sdm envmodules conda``:
+
+* On HPC systems with environment modules, Snakemake loads ``bio/bwa/0.7.9`` and ``bio/samtools/1.9``
+* On systems without those modules, Snakemake falls back to the conda environment
+
+This replaces the legacy pattern of combining ``envmodules:`` with ``conda:``
+directives, and is the recommended way to write portable workflows.
+
+Combining ``within`` and ``fallback``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Composition and fallback can be combined:
+
+.. code-block:: python
+
+    rule bwa_mapping:
+        input:
+            "genome.fa",
+            "reads.fq"
+        output:
+            "mapped.bam"
+        software: envmodules("bio/bwa/0.7.9") or conda(envfile="envs/bwa.yaml", within=container(image="ubuntu:22.04"))
+        shell:
+            "bwa mem {input} | samtools view -Sbh - > {output}"
+
+This tries environment modules first. If unavailable, it falls back to a
+conda environment deployed inside a container.
+
+Available factory functions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The following factory functions are provided by the official plugins:
+
+============== ============ =====================================================
+Factory        Plugin        Description
+============== ============ =====================================================
+``conda``      conda        Conda environment from YAML file or name
+``container``  container    Docker/Apptainer/Podman container
+``envmodules`` envmodules   Environment modules (Lmod)
+============== ============ =====================================================
+
+Additional plugins may be provided by the community, see the `Snakemake plugin catalog <https://snakemake.github.io/snakemake-plugin-catalog/index.html>`__.
+
+Migration from legacy directives
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The legacy directives continue to work. To migrate:
+
++-----------------------------------+---------------------------------------------------------------+
+| Legacy                            | New                                                           |
++===================================+===============================================================+
+| ``conda: "env.yaml"``             | ``software: conda(envfile="env.yaml")``                       |
++-----------------------------------+---------------------------------------------------------------+
+| ``container: "docker://img"``     | ``software: container(image="docker://img")``                 |
++-----------------------------------+---------------------------------------------------------------+
+| ``envmodules: "m1", "m2"``        | ``software: envmodules("m1", "m2")``                          |
++-----------------------------------+---------------------------------------------------------------+
+| ``conda:`` + ``container:``       | ``software: conda(envfile=..., within=container(image=...))`` |
++-----------------------------------+---------------------------------------------------------------+
+| ``envmodules:`` + ``conda:``      | ``software: envmodules(...) or conda(envfile=...)``           |
++-----------------------------------+---------------------------------------------------------------+
+
+Legacy directives
+^^^^^^^^^^^^^^^^^
+
+
+Conda packages
+""""""""""""""
+
+Before Snakemake 10 (and still possible now), Conda environments were specified using the ``conda`` directive within rules.
 Upon execution of a workflow, the `Conda package manager <https://conda.pydata.org>`_ is used to obtain and deploy the defined software packages in the specified versions. Packages will be installed into your working directory, without requiring any admin/root privileges.
-Given that conda is available on your system (see `Miniconda <https://conda.pydata.org/miniconda.html>`_), to use the Conda integration, add the ``--software-deployment-method conda`` option (``--sdm`` for short) to your workflow execution command, e.g. ``snakemake --cores 8 --sdm conda``.
-When ``--software-deployment-method conda`` (``--sdm`` for short) is activated, Snakemake will automatically create software environments for any used wrapper (see :ref:`snakefiles-wrappers`).
-Further, you can manually define environments via the ``conda`` directive, e.g.:
+Environments can be defined environments via the ``conda`` directive, e.g.:
 
 .. code-block:: python
 
@@ -425,9 +611,8 @@ Altogether, the recommendation for installing ``R`` packages not available via c
 
 .. _conda_named_env:
 
------------------------------------------
 Using already existing conda environments
------------------------------------------
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Sometimes it can be handy to refer to an already existing conda environment from a rule, instead of defining a new one from scratch.
 Importantly, one should be aware that this can **hamper reproducibility**, because the workflow then relies on this environment to be present
@@ -474,9 +659,8 @@ otherwise, it assumes the given specification to point to an existing environmen
 
 .. _apptainer:
 
---------------------------
-Running jobs in containers
---------------------------
+Container based software deployment
+"""""""""""""""""""""""""""""""""""
 
 As an alternative to using Conda (see above), it is possible to define, for each rule, a (Docker) container to use, e.g.,
 
@@ -555,9 +739,9 @@ Handling shell executable
 Snakemake executes rules using the bash shell by default.
 If your container image does not contain bash, you can specify a different shell executable, see :ref:`shell_settings`.
 
------------------------------------------
+
 Containerization of Conda based workflows
------------------------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 While :ref:`integrated_package_management` provides control over the used software in exactly
 the desired versions, it does not control the underlying operating system.
 However, given a workflow with conda environments for each rule, Snakemake can automatically
@@ -597,9 +781,9 @@ Using the containerization of Snakemake has three advantages over manually craft
 2. It remains possible to run the workflow without containers, just via the conda environments.
 3. During development, testing can first happen without the container and just on the conda environments. When releasing a production version of the workflow the image can be uploaded just once and for future stable releases, thereby limiting the overhead created in container registries.
 
---------------------------------------------------------------
+
 Ad-hoc combination of Conda package management with containers
---------------------------------------------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 While :ref:`integrated_package_management` provides control over the used software in exactly
 the desired versions, it does not control the underlying operating system.
@@ -645,9 +829,9 @@ The user can, upon execution, freely choose the desired level of reproducibility
 * Conda based package management (use versions defined by the workflow developer)
 * Conda based package management in containerized OS (use versions and OS defined by the workflow developer)
 
--------------------------
-Using environment modules
--------------------------
+
+Environment modules based software deployment
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 In high performance cluster systems (HPC), it can be preferable to use environment modules for deployment of optimized versions of certain standard tools.
 Snakemake allows to define environment modules per rule:
@@ -673,9 +857,9 @@ Note that although not mandatory, one should always provide either a conda envir
 The reason is that environment modules are often highly platform specific, and cannot be assumed to be available somewhere else, thereby limiting reproducibility.
 By definition an equivalent conda environment or container as a fallback, people outside of the HPC system where the workflow has been designed can still execute it, e.g. by running ``snakemake --software-deployment-method conda`` instead of ``snakemake --use-envmodules``.
 
---------------------------------------
+
 Sustainable and reproducible archiving
---------------------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 With Snakemake 3.10.0 it is possible to archive a workflow into a
 `tarball <https://en.wikipedia.org/wiki/Tar_(computing)>`_
@@ -706,232 +890,3 @@ upload it to `Zenodo <https://zenodo.org/>`_ and thereby obtain a
 Then, the DOI can be cited in manuscripts, and readers are able to download
 and reproduce the data analysis at any time in the future.
 
-.. _global-workflow-dependencies:
-
-----------------------------
-Global workflow dependencies
-----------------------------
-
-Often, your workflow will depend on some additional packages that need to be present
-along with Snakemake in order to handle actions before any rule is executed.
-Classical examples for this are `pandas <https://pandas.pydata.org/>`_,
-`pep <https://pep.databio.org>`_ (also see :ref:`snakefiles-peps`) and
-:ref:`storage plugins <storage-support>`.
-
-Snakemake allows to define such global dependencies using a global ``conda`` directive
-that should occur at the beginning of your workflow, before you import or use any of
-those additional packages::
-
-    conda:
-        "envs/global.yaml"
-
-With ``envs/global.yaml`` containing e.g.::
-
-    channels:
-      - conda-forge
-      - bioconda
-      - nodefaults
-    dependencies:
-      - pandas=1.0.3
-      - snakemake-storage-plugin-s3
-
-Under the hood, this is implemented using `conda-inject <https://github.com/koesterlab/conda-inject>`_,
-which modifies the python searchpath and the PATH variable on the fly during execution,
-pointing to additional environments that do not alter the environment in which Snakemake
-has been installed.
-
-This mechanism requires that you use Mamba_ or Conda and activate conda-based software deployment via::
-
-    --software-deployment-method conda
-    # or the shorthand version
-    --sdm conda
-
-.. _software_directive:
-
-----------------------------------------------
-Unified software directive (``software:``)
-----------------------------------------------
-
-.. note::
-
-   The ``software:`` directive is available starting with Snakemake 9.x.
-   It provides a unified, composable way to specify software environments,
-   superseding the separate ``conda:``, ``container:``, and ``envmodules:``
-   directives.
-
-In addition to the legacy ``conda:``, ``container:``, and ``envmodules:``
-directives, Snakemake offers a unified ``software:`` directive that uses
-**plugin-based deployment**. Instead of hardcoding a deployment method in the
-Snakefile, the ``software:`` directive calls a factory function that corresponds
-to an installed software deployment plugin.
-
-The available factory functions are determined by which plugins are loaded.
-Activate plugins via the CLI:
-
-.. code-block:: bash
-
-    snakemake --sdm conda
-    snakemake --sdm conda apptainer
-    snakemake --sdm conda apptainer envmodules
-
-Basic usage
-~~~~~~~~~~~
-
-Use the ``software:`` directive with a plugin-provided factory function:
-
-.. code-block:: python
-
-    rule bwa_mapping:
-        input:
-            "genome.fa",
-            "reads.fq"
-        output:
-            "mapped.bam"
-        software: conda(envfile="envs/bwa.yaml")
-        shell:
-            "bwa mem {input} | samtools view -Sbh - > {output}"
-
-This is equivalent to using the legacy ``conda:`` directive:
-
-.. code-block:: python
-
-    rule bwa_mapping:
-        input:
-            "genome.fa",
-            "reads.fq"
-        output:
-            "mapped.bam"
-        conda:
-            "envs/bwa.yaml"
-        shell:
-            "bwa mem {input} | samtools view -Sbh - > {output}"
-
-The ``software:`` directive also supports callables (like the legacy directives):
-
-.. code-block:: python
-
-    def get_envfile(wildcards):
-        return f"envs/{wildcards.tool}.yaml"
-
-    rule analysis:
-        output:
-            "result/{tool}.out"
-        software: conda(envfile=get_envfile)
-        shell:
-            "analyze --output {output}"
-
-Composition with ``within``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``within`` keyword argument allows nesting one deployment method inside
-another. The most common pattern is deploying a conda environment **within**
-a container:
-
-.. code-block:: python
-
-    rule bwa_mapping:
-        input:
-            "genome.fa",
-            "reads.fq"
-        output:
-            "mapped.bam"
-        software: conda(envfile="envs/bwa.yaml", within=container(image="ubuntu:22.04"))
-        shell:
-            "bwa mem {input} | samtools view -Sbh - > {output}"
-
-When executed with ``--sdm conda apptainer``, Snakemake will:
-
-1. Pull the container image
-2. Create the conda environment from inside the container
-3. Execute the job inside the container with the conda environment activated
-
-This replaces the legacy pattern of combining ``conda:`` and ``container:``
-directives on the same rule.
-
-Fallback chains with ``or``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``or`` operator allows specifying fallback deployment methods.
-If the primary method is unavailable, Snakemake tries the next one:
-
-.. code-block:: python
-
-    rule bwa_mapping:
-        input:
-            "genome.fa",
-            "reads.fq"
-        output:
-            "mapped.bam"
-        software: envmodules("bio/bwa/0.7.9", "bio/samtools/1.9") or conda(envfile="envs/bwa.yaml")
-        shell:
-            "bwa mem {input} | samtools view -Sbh - > {output}"
-
-When executed with ``--sdm envmodules conda``:
-
-* On HPC systems with environment modules, Snakemake loads ``bio/bwa/0.7.9`` and ``bio/samtools/1.9``
-* On systems without those modules, Snakemake falls back to the conda environment
-
-This replaces the legacy pattern of combining ``envmodules:`` with ``conda:``
-directives, and is the recommended way to write portable workflows.
-
-Combining ``within`` and fallback
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Composition and fallback can be combined:
-
-.. code-block:: python
-
-    rule bwa_mapping:
-        input:
-            "genome.fa",
-            "reads.fq"
-        output:
-            "mapped.bam"
-        software: envmodules("bio/bwa/0.7.9") or conda(envfile="envs/bwa.yaml", within=container(image="ubuntu:22.04"))
-        shell:
-            "bwa mem {input} | samtools view -Sbh - > {output}"
-
-This tries environment modules first. If unavailable, it falls back to a
-conda environment deployed inside a container.
-
-Available factory functions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The following factory functions are provided by the official plugins:
-
-============== ============ =====================================================
-Factory        Plugin        Description
-============== ============ =====================================================
-``conda``      conda        Conda environment from YAML file or name
-``container``  container    Docker/Apptainer/Podman container
-``envmodules`` envmodules   Environment modules (Lmod)
-============== ============ =====================================================
-
-Additional plugins may be provided by the community.
-
-Plugin arguments:
-
-* ``conda(envfile=..., directory=..., name=..., pinfile=..., within=...)``
-* ``container(image=..., within=...)``
-* ``envmodules(*names, within=...)``
-
-All factory functions accept the ``within`` keyword for composition.
-
-Migration from legacy directives
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The legacy directives continue to work. To migrate:
-
-+-----------------------------------+---------------------------------------------------------------+
-| Legacy                            | New                                                           |
-+===================================+===============================================================+
-| ``conda: "env.yaml"``             | ``software: conda(envfile="env.yaml")``                       |
-+-----------------------------------+---------------------------------------------------------------+
-| ``container: "docker://img"``     | ``software: container(image="docker://img")``                 |
-+-----------------------------------+---------------------------------------------------------------+
-| ``envmodules: "m1", "m2"``        | ``software: envmodules("m1", "m2")``                          |
-+-----------------------------------+---------------------------------------------------------------+
-| ``conda:`` + ``container:``       | ``software: conda(envfile=..., within=container(image=...))`` |
-+-----------------------------------+---------------------------------------------------------------+
-| ``envmodules:`` + ``conda:``      | ``software: envmodules(...) or conda(envfile=...)``           |
-+-----------------------------------+---------------------------------------------------------------+
