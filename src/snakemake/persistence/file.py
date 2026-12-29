@@ -57,7 +57,9 @@ class FilePersistence(PersistenceBase):
 
             self.migrate_v1_to_v2()
 
-            migration_indicator.unlink()
+            # another process may have migrated the folder at the same time and
+            # already removed the indicator
+            migration_indicator.unlink(missing_ok=True)
 
         for d in (self._metadata_path, self._incomplete_path):
             os.makedirs(d, exist_ok=True)
@@ -133,14 +135,17 @@ class FilePersistence(PersistenceBase):
             recpath = self._record_path(subject, id)
             os.remove(recpath)
 
-            # also remove the directory if it is empty to avoid leaving a large number of empty directories around
+            # also remove emptied directories to avoid leaving a large number of them
+            # around, but keep the subject itself: a missing "incomplete" directory
+            # is taken for the old metadata format and triggers a migration
             recdir = os.path.dirname(recpath)
-            if recdir != subject:
+            while recdir != subject:
                 try:
-                    os.removedirs(recdir)
+                    os.rmdir(recdir)
                 except OSError:
-                    # ignore errors (e.g., when the directory is not empty or already removed by another process)
-                    pass
+                    # e.g., not empty or already removed by another process
+                    break
+                recdir = os.path.dirname(recdir)
             return True
         except OSError as e:
             if e.errno != 2:
