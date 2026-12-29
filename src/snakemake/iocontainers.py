@@ -564,7 +564,7 @@ class ParamStore:
                         ordered=inner_dtype["ordered"],
                     )
 
-                return pd.array(self.data, dtype=self.inner_dtype)
+                return pd.array(self.data, dtype=inner_dtype)
             elif self.dtype == ParamType.POLARS_SERIES:
                 import polars as pl
 
