@@ -450,9 +450,12 @@ class ParamType(Enum):
 
 
 class ParamStore:
-    def __init__(self, data: Any, dtype: ParamType) -> None:
+    def __init__(
+        self, data: Any, dtype: ParamType, inner_dtype: Optional[Dict[str, Any]] = None
+    ) -> None:
         self.data = data
         self.dtype = dtype
+        self.inner_dtype = inner_dtype
 
     @classmethod
     def from_value(cls, data: Any) -> Any:
@@ -489,9 +492,18 @@ class ParamStore:
             return ParamStore(data=data.tolist(), dtype=ParamType.NUMPY_ARRAY)
         elif pd and isinstance(data, pd.Series):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_SERIES)
-        elif pd and isinstance(data, pd.ExtensionArray):
+        elif pd and isinstance(data, pd.api.extensions.ExtensionArray):
+            if isinstance(data.dtype, pd.CategoricalDtype):
+                inner_dtype = {
+                    "categories": data.dtype.categories.tolist(),
+                    "ordered": data.dtype.ordered,
+                }
+            else:
+                inner_dtype = None
             return ParamStore(
-                data=data.tolist(), dtype=ParamType.PANDAS_EXTENSION_ARRAY
+                data=data.tolist(),
+                dtype=ParamType.PANDAS_EXTENSION_ARRAY,
+                inner_dtype=inner_dtype,
             )
         elif pd and isinstance(data, pd.DataFrame):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_DATAFRAME)
@@ -545,7 +557,14 @@ class ParamStore:
             elif self.dtype == ParamType.PANDAS_EXTENSION_ARRAY:
                 import pandas as pd
 
-                return pd.array(self.data)
+                inner_dtype = self.inner_dtype
+                if inner_dtype and "categories" in inner_dtype:
+                    inner_dtype = pd.CategoricalDtype(
+                        categories=inner_dtype["categories"],
+                        ordered=inner_dtype["ordered"],
+                    )
+
+                return pd.array(self.data, dtype=self.inner_dtype)
             elif self.dtype == ParamType.POLARS_SERIES:
                 import polars as pl
 
