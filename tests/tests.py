@@ -3992,6 +3992,22 @@ def test_github_issue3687():
     assert target_file.stat().st_mtime != timestamp, "input updated, should rerun"
 
 
+@skip_on_windows  # symlinks not properly supported in test framework on windows
+@pytest.mark.parametrize("dropped", ["intermediate/a.txt", "results/b.txt"])
+def test_github_issue4229(dropped):
+    # git-annex replaces dropped files by broken symlinks
+    path = dpath("test_github_issue4229")
+    with prepare_tmpdir(path) as tmpdir:
+        run(path, tmpdir=tmpdir, cleanup=False)
+        dropped_file = Path(tmpdir) / dropped
+        dropped_file.unlink()
+        dropped_file.symlink_to("missing_annex_object")
+        run(path, tmpdir=tmpdir, cleanup=False)
+        # Handled like any other missing file: the target is created again, the
+        # intermediate file is not needed because the target is up to date.
+        assert dropped_file.exists() == (dropped == "results/b.txt")
+
+
 @skip_on_windows
 def test_temp_checkpoint():
     tmpdir = run(dpath("test_temp_checkpoint"), cleanup=False)

@@ -1,0 +1,19 @@
+rule all:
+    input:
+        "results/b.txt",
+
+
+rule a:
+    output:
+        "intermediate/a.txt",
+    shell:
+        "echo a > {output}"
+
+
+rule b:
+    input:
+        "intermediate/a.txt",
+    output:
+        "results/b.txt",
+    shell:
+        "cat {input} > {output}"
