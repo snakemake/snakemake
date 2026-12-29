@@ -446,6 +446,7 @@ class ParamType(Enum):
     POLARS_LAZYFRAME = 6
     LIST = 7
     TUPLE = 8
+    PANDAS_EXTENSION_ARRAY = 9
 
 
 class ParamStore:
@@ -488,6 +489,8 @@ class ParamStore:
             return ParamStore(data=data.tolist(), dtype=ParamType.NUMPY_ARRAY)
         elif pd and isinstance(data, pd.Series):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_SERIES)
+        elif pd and isinstance(data, pd.ExtensionArray):
+            return ParamStore(data=data.tolist(), dtype=ParamType.PANDAS_EXTENSION_ARRAY)
         elif pd and isinstance(data, pd.DataFrame):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_DATAFRAME)
         elif pl and isinstance(data, pl.Series):
@@ -537,6 +540,10 @@ class ParamStore:
                 return pd.DataFrame.from_dict(
                     {col: vals for col, vals in self.data.items()}
                 )
+            elif self.dtype == ParamType.PANDAS_EXTENSION_ARRAY:
+                import pandas as pd
+
+                return pd.array(self.data)
             elif self.dtype == ParamType.POLARS_SERIES:
                 import polars as pl
 
