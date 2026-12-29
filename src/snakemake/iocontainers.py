@@ -490,7 +490,9 @@ class ParamStore:
         elif pd and isinstance(data, pd.Series):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_SERIES)
         elif pd and isinstance(data, pd.ExtensionArray):
-            return ParamStore(data=data.tolist(), dtype=ParamType.PANDAS_EXTENSION_ARRAY)
+            return ParamStore(
+                data=data.tolist(), dtype=ParamType.PANDAS_EXTENSION_ARRAY
+            )
         elif pd and isinstance(data, pd.DataFrame):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_DATAFRAME)
         elif pl and isinstance(data, pl.Series):
