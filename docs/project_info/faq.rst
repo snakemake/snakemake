@@ -750,8 +750,8 @@ Run the following commands and compare ``mem_mb`` in the job's ``resources`` lin
 
 .. code-block:: console
 
-    $ snakemake --dry-run --cores 1 --default-resources mem_mb=512
-    $ snakemake --dry-run --cores 1 --set-resources example:mem_mb=2048
+    $ snakemake --dry-run --cores 1 --profile none --default-resources mem_mb=512
+    $ snakemake --dry-run --cores 1 --profile none --set-resources example:mem_mb=2048
 
 The first job requests 1024 MB because the default applies only when the rule omits ``mem_mb``.
 The second requests 2048 MB because ``--set-resources`` overrides the rule's value.
