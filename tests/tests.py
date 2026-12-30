@@ -4006,6 +4006,8 @@ def test_github_issue4229(dropped):
         # Handled like any other missing file: the target is created again, the
         # intermediate file is not needed because the target is up to date.
         assert dropped_file.exists() == (dropped == "results/b.txt")
+        if dropped == "results/b.txt":
+            assert not dropped_file.is_symlink()
 
 
 @skip_on_windows
