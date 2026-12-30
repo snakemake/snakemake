@@ -426,7 +426,11 @@ class _IOFile(AnnotatedStringFormatMixin, str):
             try:
                 with os.scandir(path) as scan:
                     for entry in scan:
-                        cache.exists_local[entry.path] = True
+                        # A broken symlink does not exist, see exists_local().
+                        # Only symlinks need the additional stat call.
+                        cache.exists_local[entry.path] = (
+                            not entry.is_symlink() or os.path.exists(entry.path)
+                        )
                 cache.exists_local[path] = True
                 cache.exists_local.has_inventory.add(path)
             except FileNotFoundError:
