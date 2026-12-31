@@ -3387,6 +3387,49 @@ def test_access_patterns():
 
 
 @skip_on_windows
+@pytest.mark.parametrize("downstream_input", ["regular.txt", "temporary.txt"])
+def test_remote_temp_outputs(tmp_path, monkeypatch, downstream_input):
+    """Only temporary outputs with downstream consumers should reach storage."""
+    from snakemake.dag import DAG
+
+    path = dpath("test_remote_temp_outputs")
+    workdir = tmp_path / "workflow"
+    shutil.copytree(path, workdir)
+    storage = workdir / "fs-storage"
+    temporary = storage / "temporary.txt"
+    before_cleanup = {}
+    handle_temp = DAG.handle_temp
+
+    async def record_temp_presence(dag, job):
+        before_cleanup[job.rule.name] = temporary.exists()
+        await handle_temp(dag, job)
+
+    monkeypatch.setattr(DAG, "handle_temp", record_temp_presence)
+    run(
+        path,
+        tmpdir=workdir,
+        config={"downstream_input": downstream_input},
+        cluster=str(dpath("test_storage_localrule") / "qsub"),
+        default_storage_provider="fs",
+        default_storage_prefix="fs-storage",
+        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
+        local_storage_prefix=tmp_path / "localjobs",
+        shared_fs_usage=[
+            SharedFSUsage.PERSISTENCE,
+            SharedFSUsage.SOURCE_CACHE,
+            SharedFSUsage.SOURCES,
+        ],
+        check_results=False,
+        cleanup=False,
+    )
+    needed = downstream_input == "temporary.txt"
+    assert before_cleanup["produce"] == needed
+    assert before_cleanup["consume"] == needed
+    assert (storage / "result.txt").read_text().strip() == Path(downstream_input).stem
+    assert not temporary.exists()
+
+
+@skip_on_windows
 def test_group_storage_does_not_retrieve_internal_outputs(tmp_path, monkeypatch):
     workdir = tmp_path / "workflow"
     shutil.copytree(dpath("test_group_storage_internal_output"), workdir)

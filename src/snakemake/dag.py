@@ -297,13 +297,22 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
 
         self.check_directory_outputs()
 
+    @staticmethod
+    def _temp_file_key(f: _IOFile) -> str:
+        """Identify a temporary output independently of the worker's scratch path."""
+        storage = get_flag_value(f, "storage_object")
+        if storage is None:
+            return str(f)
+        # The last component of the provider prefix is its name or configured tag.
+        return f"{storage.provider.local_prefix.name}:{storage.query}"
+
     def get_unneeded_temp_files(self, job: Union[Job, GroupJob]) -> Iterable[str]:
         def get_files(job, group_job=None):
             for f in job.output:
                 if is_flagged(f, "temp") and not self.is_needed_tempfile(
                     job, f, outside_of_group_job=group_job
                 ):
-                    yield f
+                    yield self._temp_file_key(f)
 
         if isinstance(job, GroupJob):
             for j in job:
@@ -456,8 +465,11 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                 return (
                                     f.is_storage
                                     and not is_excluded_from_storage(f)
-                                    and f
-                                    not in self.workflow.storage_settings.unneeded_temp_files
+                                    and not (
+                                        is_flagged(f, "temp")
+                                        and self._temp_file_key(f)
+                                        in self.workflow.storage_settings.unneeded_temp_files
+                                    )
                                     and await f.exists_local()
                                 )
 
@@ -942,7 +954,8 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             # The setting is passed to remote jobs via the snakemake-interface-executor-plugins
             # package.
             is_unneeded_outside = (
-                tempfile in self.workflow.storage_settings.unneeded_temp_files
+                self._temp_file_key(tempfile)
+                in self.workflow.storage_settings.unneeded_temp_files
             )
         else:
             # In case of the main process (remote_exec == False), there are no

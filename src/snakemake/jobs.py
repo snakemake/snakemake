@@ -1263,7 +1263,12 @@ class Job(
             and not error
             and not ignore_missing_output
         ):
-            expanded_output = list(self.output)
+            # Remote workers do not upload temporary outputs without consumers.
+            expanded_output = [
+                f
+                for f in self.output
+                if not is_flagged(f, "temp") or self.dag.is_needed_tempfile(self, f)
+            ]
             if self.benchmark:
                 expanded_output.append(self.benchmark)
             await wait_for_files(
