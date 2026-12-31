@@ -307,10 +307,19 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         return f"{storage.provider.local_prefix.name}:{storage.query}"
 
     def get_unneeded_temp_files(self, job: Union[Job, GroupJob]) -> Iterable[str]:
+        if self.workflow.storage_settings.notemp or self.checkpoint_jobs:
+            return
+
         def get_files(job, group_job=None):
+            if job in self.targetjobs and job.rule.name != self.workflow.default_target:
+                return
             for f in job.output:
-                if is_flagged(f, "temp") and not self.is_needed_tempfile(
-                    job, f, outside_of_group_job=group_job
+                if (
+                    is_flagged(f, "temp")
+                    and f not in self.targetfiles
+                    and not self.is_needed_tempfile(
+                        job, f, outside_of_group_job=group_job
+                    )
                 ):
                     yield self._temp_file_key(f)
 
@@ -941,8 +950,6 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             return outside_of_group_job is None or j not in outside_of_group_job.jobs
 
         assert self.workflow.storage_settings is not None
-        if self.workflow.storage_settings.notemp:
-            return True
 
         if self.workflow.remote_exec:
             # remote_exec is true for the snakemake process that runs INSIDE a remote

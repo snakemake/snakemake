@@ -1264,10 +1264,14 @@ class Job(
             and not ignore_missing_output
         ):
             # Remote workers do not upload temporary outputs without consumers.
+            unneeded_temp_files = set(self.dag.get_unneeded_temp_files(self))
             expanded_output = [
                 f
                 for f in self.output
-                if not is_flagged(f, "temp") or self.dag.is_needed_tempfile(self, f)
+                if not (
+                    is_flagged(f, "temp")
+                    and self.dag._temp_file_key(f) in unneeded_temp_files
+                )
             ]
             if self.benchmark:
                 expanded_output.append(self.benchmark)
