@@ -3580,6 +3580,123 @@ def test_pathvars_local_multiext_cache(monkeypatch, tmp_path):
         assert (workdir / "child" / f"result{suffix}").read_text() == suffix
 
 
+@skip_on_windows
+def test_local_cache_partial_multioutput_and_run_block(monkeypatch, tmp_path):
+    # 1. Partial multi-output cache entry must not link into cache before miss or self-link on store.
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(cache_dir))
+
+    work1 = tmp_path / "work1"
+    work1.mkdir()
+    (work1 / "Snakefile").write_text(
+        "rule a:\n"
+        "    output:\n"
+        '        multiext("x", ".1", ".2"),\n'
+        "    cache: True\n"
+        "    shell:\n"
+        '        "echo one > {output[0]}; echo two > {output[1]}"\n'
+    )
+
+    def run_work(workdir):
+        run(
+            workdir,
+            no_tmpdir=True,
+            cleanup=False,
+            check_results=False,
+            cache=["a"],
+            cores=1,
+        )
+
+    run_work(work1)
+    cached_1 = next(cache_dir.glob("*.1"))
+    cached_2 = next(cache_dir.glob("*.2"))
+    cached_1.write_text("from-first-run\n")
+    # Simulate an existing reader linked to cached_1 while cached_2 is missing (partial store).
+    reader_link = tmp_path / "reader_x.1"
+    os.link(cached_1, reader_link)
+    cached_2.unlink()
+    (work1 / "x.1").unlink()
+    (work1 / "x.2").unlink()
+
+    run_work(work1)
+    # Earlier reader's inode must not have been overwritten in place during the cache-miss rerun.
+    assert reader_link.read_text() == "from-first-run\n"
+    for entry in (cached_1, cached_2):
+        assert entry.exists() and not entry.is_symlink()
+    assert (work1 / "x.1").read_text() == "one\n"
+    assert (work1 / "x.2").read_text() == "two\n"
+
+    # 2. Cached run: block rules (subprocess + parent store) must not turn cache files into self-links.
+    run_cache = tmp_path / "run_cache"
+    run_cache.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(run_cache))
+    work_run = tmp_path / "work_run"
+    work_run.mkdir()
+    (work_run / "Snakefile").write_text(
+        "rule a:\n"
+        "    output:\n"
+        '        multiext("x", ".1", ".2"),\n'
+        "    cache: True\n"
+        "    run:\n"
+        '        with open(output[0], "w") as f:\n'
+        '            f.write("run-one\\n")\n'
+        '        with open(output[1], "w") as f:\n'
+        '            f.write("run-two\\n")\n'
+    )
+    run_work(work_run)
+    for suffix, expected in ((".1", "run-one\n"), (".2", "run-two\n")):
+        cached = next(run_cache.glob(f"*{suffix}"))
+        assert cached.exists() and not cached.is_symlink()
+        out = work_run / f"x{suffix}"
+        assert out.is_symlink() and out.read_text() == expected
+        out.unlink()
+
+    # Second call fetches both outputs cleanly from run_cache.
+    run_work(work_run)
+    assert (work_run / "x.1").read_text() == "run-one\n"
+    assert (work_run / "x.2").read_text() == "run-two\n"
+
+    # 3. Duplicate store of a directory() output keeps the existing cached directory without nesting.
+    dir_cache = tmp_path / "dir_cache"
+    dir_cache.mkdir()
+    monkeypatch.setenv("SNAKEMAKE_OUTPUT_CACHE", str(dir_cache))
+    for idx in (1, 2):
+        wdir = tmp_path / f"work_dir_{idx}"
+        wdir.mkdir()
+        (wdir / "Snakefile").write_text(
+            "rule a:\n"
+            "    output:\n"
+            '        directory("out_dir"),\n'
+            "    cache: True\n"
+            "    shell:\n"
+            '        "mkdir -p {output} && echo dirdata > {output}/item.txt"\n'
+        )
+        if idx == 1:
+            run_work(wdir)
+        else:
+            # Force store() against an already-populated cache directory.
+            cached_dir = next(dir_cache.iterdir())
+            assert cached_dir.is_dir()
+            from snakemake.caching.local import OutputFileCache
+
+            out_dir = wdir / "out_dir"
+            out_dir.mkdir()
+            (out_dir / "item.txt").write_text("dirdata\n")
+            cache_obj = OutputFileCache()
+            cache_obj.provenance_hash_map._map = {}
+
+            async def fake_entries(_job):
+                return [(out_dir, cached_dir)]
+
+            cache_obj.get_outputfiles_and_cachefiles = fake_entries
+            import asyncio
+
+            asyncio.run(cache_obj.store(None))
+            assert [p.name for p in cached_dir.iterdir()] == ["item.txt"]
+            assert (out_dir / "item.txt").read_text() == "dirdata\n"
+
+
 @skip_on_windows  # OS agnostic
 def test_handle_storage_multi_consumers():
     run(

@@ -47,6 +47,19 @@ class OutputFileCache(AbstractOutputFileCache):
         if not os.access(cachefile, os.R_OK):
             self.raise_read_error(cachefile)
 
+    def _is_already_cached(self, outputfile: Path, cachefile: Path) -> bool:
+        if outputfile.is_symlink() and cachefile.exists():
+            return outputfile.samefile(cachefile)
+        if outputfile.is_dir() and not outputfile.is_symlink() and cachefile.is_dir():
+            cached_entries = list(cachefile.iterdir())
+            return bool(cached_entries) and all(
+                (outputfile / f.name).is_symlink()
+                and (outputfile / f.name).exists()
+                and (outputfile / f.name).samefile(f)
+                for f in cached_entries
+            )
+        return False
+
     async def store(self, job: Job):
         """
         Store generated job output in the cache.
@@ -57,31 +70,51 @@ class OutputFileCache(AbstractOutputFileCache):
                 "Cannot access cache location {}. Please ensure that "
                 "it is present and writeable.".format(self.path)
             )
+
+        entries = await self.get_outputfiles_and_cachefiles(job)
+        to_store = []
+        for outputfile, cachefile in entries:
+            if not os.path.exists(outputfile):
+                raise WorkflowError(
+                    f"Cannot move output file {outputfile} to cache. It does not exist "
+                    "(maybe it was not created by the job?)."
+                )
+            if self._is_already_cached(outputfile, cachefile):
+                continue
+            self.check_writeable(cachefile)
+            to_store.append((outputfile, cachefile))
+
+        if not to_store:
+            return
+
         with TemporaryDirectory(dir=self.path) as tmpdirname:
             tmpdir = Path(tmpdirname)
+            staged = []
 
-            for outputfile, cachefile in await self.get_outputfiles_and_cachefiles(job):
-                if not os.path.exists(outputfile):
-                    raise WorkflowError(
-                        f"Cannot move output file {outputfile} to cache. It does not exist "
-                        "(maybe it was not created by the job?)."
-                    )
-                self.check_writeable(cachefile)
+            for outputfile, cachefile in to_store:
                 logger.info(f"Moving output file {outputfile} to cache.")
 
                 tmp = tmpdir / cachefile.name
-                # First move is performed into a tempdir (it might involve a copy if not on the same FS).
-                # This is important, such that network filesystem latency
-                # does not lead to concurrent writes to the same file.
+                # First move all outputs into a tempdir on the cache FS (which may copy across FSs)
+                # before publishing any entry, avoiding partial multi-output cache entries and
+                # concurrent writes to shared cache files.
                 # We can use the plain copy method of shutil, because we do not care about the metadata.
                 shutil.move(outputfile, tmp, copy_function=shutil.copy)
 
                 self.set_permissions(tmp)
+                staged.append((outputfile, cachefile, tmp))
 
-                # Move to the actual path (now we are on the same FS, hence move is atomic).
-                # Here we use the default copy function, also copying metadata (which is important here).
-                # It will always work, because we are guaranteed to be in the same FS.
-                shutil.move(tmp, cachefile)
+            for outputfile, cachefile, tmp in staged:
+                # Publish from tmpdir on the same FS so each rename is atomic.
+                if tmp.is_dir():
+                    if not cachefile.is_dir():
+                        try:
+                            os.rename(tmp, cachefile)
+                        except OSError:
+                            if not cachefile.is_dir():
+                                raise
+                else:
+                    os.replace(tmp, cachefile)
                 # now restore the outputfile via a symlink
                 self.symlink(cachefile, outputfile, utime=False)
 
@@ -89,7 +122,9 @@ class OutputFileCache(AbstractOutputFileCache):
         """
         Retrieve cached output file and symlink to the place where the job expects it's output.
         """
-        for outputfile, cachefile in await self.get_outputfiles_and_cachefiles(job):
+        entries = await self.get_outputfiles_and_cachefiles(job)
+
+        for outputfile, cachefile in entries:
             if not cachefile.exists():
                 self.raise_cache_miss_exception(job)
 
@@ -100,15 +135,28 @@ class OutputFileCache(AbstractOutputFileCache):
             )
 
             self.check_readable(cachefile)
-            if cachefile.is_dir():
-                # For directories, create a new one and symlink each entry.
-                # Then, the .snakemake_timestamp of the new dir is touched
-                # by the executor.
-                outputfile.mkdir(parents=True, exist_ok=True)
-                for f in cachefile.iterdir():
-                    self.symlink(f, outputfile / f.name)
-            else:
-                self.symlink(cachefile, outputfile)
+
+        created = []
+        try:
+            for outputfile, cachefile in entries:
+                if cachefile.is_dir():
+                    # For directories, create a new one and symlink each entry.
+                    # Then, the .snakemake_timestamp of the new dir is touched
+                    # by the executor.
+                    outputfile.mkdir(parents=True, exist_ok=True)
+                    created.append(outputfile)
+                    for f in cachefile.iterdir():
+                        self.symlink(f, outputfile / f.name)
+                else:
+                    self.symlink(cachefile, outputfile)
+                    created.append(outputfile)
+        except Exception:
+            for path in reversed(created):
+                if path.is_symlink() or path.is_file():
+                    path.unlink(missing_ok=True)
+                elif path.is_dir():
+                    shutil.rmtree(path, ignore_errors=True)
+            raise
 
     async def exists(self, job: Job):
         """
