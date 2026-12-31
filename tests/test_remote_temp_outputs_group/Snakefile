@@ -1,0 +1,23 @@
+rule all:
+    input:
+        "result.txt",
+
+
+rule produce:
+    output:
+        temp("internal.txt"),
+    group:
+        "g1"
+    shell:
+        "echo from_group > {output}"
+
+
+rule consume:
+    input:
+        "internal.txt",
+    output:
+        "result.txt",
+    group:
+        "g1"
+    shell:
+        "cat {input} > {output}"

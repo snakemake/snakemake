@@ -466,7 +466,8 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                     f.is_storage
                                     and not is_excluded_from_storage(f)
                                     and not (
-                                        is_flagged(f, "temp")
+                                        not self.workflow.storage_settings.notemp
+                                        and is_flagged(f, "temp")
                                         and self._temp_file_key(f)
                                         in self.workflow.storage_settings.unneeded_temp_files
                                     )
@@ -940,6 +941,8 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             return outside_of_group_job is None or j not in outside_of_group_job.jobs
 
         assert self.workflow.storage_settings is not None
+        if self.workflow.storage_settings.notemp:
+            return True
 
         if self.workflow.remote_exec:
             # remote_exec is true for the snakemake process that runs INSIDE a remote

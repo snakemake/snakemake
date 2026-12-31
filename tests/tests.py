@@ -3430,6 +3430,85 @@ def test_remote_temp_outputs(tmp_path, monkeypatch, downstream_input):
 
 
 @skip_on_windows
+def test_remote_temp_outputs_notemp(tmp_path):
+    """With --notemp, unused temporary outputs must still be stored in remote storage."""
+    path = dpath("test_remote_temp_outputs")
+    workdir = tmp_path / "workflow"
+    shutil.copytree(path, workdir)
+    storage = workdir / "fs-storage"
+    qsub = dpath("test_storage_localrule") / "qsub"
+    run(
+        path,
+        tmpdir=workdir,
+        shellcmd=(
+            f"snakemake --notemp --jobs 1 --config downstream_input=regular.txt "
+            f"--executor cluster-generic --cluster-generic-submit-cmd {qsub} "
+            f"--default-storage-provider fs --default-storage-prefix fs-storage "
+            f"--remote-job-local-storage-prefix '{tmp_path / 'remotejobs/$JOBID'}' "
+            f"--local-storage-prefix '{tmp_path / 'localjobs'}' "
+            f"--shared-fs-usage persistence source-cache sources"
+        ),
+        check_results=False,
+        cleanup=False,
+    )
+    assert (storage / "result.txt").read_text().strip() == "regular"
+    assert (storage / "temporary.txt").read_text().strip() == "temporary"
+
+
+@skip_on_windows
+def test_remote_temp_outputs_checkpoint(tmp_path):
+    """Temporary outputs of a remote checkpoint must be uploaded for DAG re-evaluation."""
+    path = dpath("test_remote_temp_outputs_checkpoint")
+    workdir = tmp_path / "workflow"
+    shutil.copytree(path, workdir)
+    storage = workdir / "fs-storage"
+    run(
+        path,
+        tmpdir=workdir,
+        cluster=str(dpath("test_storage_localrule") / "qsub"),
+        default_storage_provider="fs",
+        default_storage_prefix="fs-storage",
+        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
+        local_storage_prefix=tmp_path / "localjobs",
+        shared_fs_usage=[
+            SharedFSUsage.PERSISTENCE,
+            SharedFSUsage.SOURCE_CACHE,
+            SharedFSUsage.SOURCES,
+        ],
+        check_results=False,
+        cleanup=False,
+    )
+    assert (storage / "result.txt").read_text().strip() == "result"
+
+
+@skip_on_windows
+def test_remote_temp_outputs_group(tmp_path):
+    """Temporary outputs consumed only within a remote group should not reach storage."""
+    path = dpath("test_remote_temp_outputs_group")
+    workdir = tmp_path / "workflow"
+    shutil.copytree(path, workdir)
+    storage = workdir / "fs-storage"
+    run(
+        path,
+        tmpdir=workdir,
+        cluster=str(dpath("test_storage_localrule") / "qsub"),
+        default_storage_provider="fs",
+        default_storage_prefix="fs-storage",
+        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
+        local_storage_prefix=tmp_path / "localjobs",
+        shared_fs_usage=[
+            SharedFSUsage.PERSISTENCE,
+            SharedFSUsage.SOURCE_CACHE,
+            SharedFSUsage.SOURCES,
+        ],
+        check_results=False,
+        cleanup=False,
+    )
+    assert (storage / "result.txt").read_text().strip() == "from_group"
+    assert not (storage / "internal.txt").exists()
+
+
+@skip_on_windows
 def test_group_storage_does_not_retrieve_internal_outputs(tmp_path, monkeypatch):
     workdir = tmp_path / "workflow"
     shutil.copytree(dpath("test_group_storage_internal_output"), workdir)
