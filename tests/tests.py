@@ -1803,6 +1803,12 @@ def test_pipes_multiple():
     run(dpath("test_pipes_multiple"), cores=5)
 
 
+@skip_on_windows
+def test_pipes_many_chains():
+    # see github issue #4158
+    run(dpath("test_pipes_many_chains"), cores=41)
+
+
 def test_pipes_fail():
     run(dpath("test_pipes_fail"), shouldfail=True)
 

@@ -3451,8 +3451,27 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
 
 
 class CandidateGroup:
+    """Group of jobs that are connected via pipes or services.
+
+    Some jobs may still refer to a group after it has been merged into another one.
+    Hence, merging links the groups instead of copying the id, such that later merges
+    also apply to them.
+    """
+
     def __init__(self):
-        self.id = str(uuid.uuid4())
+        self._id = str(uuid.uuid4())
+        self._merged_into = None
+
+    @property
+    def _root(self):
+        root = self
+        while root._merged_into is not None:
+            root = root._merged_into
+        return root
+
+    @property
+    def id(self):
+        return self._root._id
 
     def __eq__(self, other):
         if isinstance(other, CandidateGroup):
@@ -3463,7 +3482,9 @@ class CandidateGroup:
         return hash(self.id)
 
     def merge(self, other):
-        self.id = other.id
+        # Linking a group to itself would be a cycle
+        if self != other:
+            self._root._merged_into = other._root
 
 
 class DAGProcessorBase:

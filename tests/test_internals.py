@@ -1,10 +1,11 @@
 import asyncio
 from importlib import import_module
 import os
+import random
 import stat
 import sys
 import threading
-from collections import Counter, namedtuple
+from collections import Counter, defaultdict, namedtuple
 from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
@@ -23,8 +24,8 @@ from snakemake.pathvars import Pathvars
 from snakemake.ioutils import subpath
 from snakemake.ioutils.branch import branch, is_pandas_numpy_na
 from snakemake.iocontainers import InputFiles, ParamStore, Wildcards
-from snakemake.dag import DAG
-from snakemake.io import IOCache, _IOFile
+from snakemake.dag import DAG, CandidateGroup
+from snakemake.io import IOCache, _IOFile, pipe
 from snakemake.resources import Resource
 from snakemake.scheduling import job_scheduler
 from snakemake.scheduling.job_scheduler import JobRateLimiter, JobScheduler
@@ -616,3 +617,73 @@ def test_local_mtime_if_exists_skips_broken_reparse_point(tmp_path, monkeypatch)
     f = _BrokenJunctionIOFile(str(tmp_path / "junction"), _rule_without_iocache())
 
     assert asyncio.run(f.local_mtime_if_exists()) is None
+
+
+class _PipeJob:
+    """The parts of a job that DAG.handle_pipes_and_services() looks at."""
+
+    is_run = is_norun = False
+    rule = None
+
+    def __init__(self, *output):
+        self.output = output
+        self.group = None
+        self.pipe_group = None
+
+
+def _pipe_dag(edges):
+    """DAG in which each (producer, consumer) pair is connected by its own pipe."""
+    dag = object.__new__(DAG)
+    dag.workflow = SimpleNamespace(local_exec=True)
+    dag.depending = defaultdict(dict)
+    dag._finished = set()
+    dag._needrun = list(dict.fromkeys(job for edge in edges for job in edge))
+    for i, (producer, consumer) in enumerate(edges):
+        piped = pipe(f"{i}.pipe")
+        producer.output += (piped,)
+        dag.depending[producer][consumer] = {piped}
+    return dag
+
+
+@skip_on_windows
+@pytest.mark.parametrize(
+    "n_consumers,n_chains,chain_length",
+    [(1, 3, 2), (1, 20, 2), (1, 1, 10), (3, 5, 4)],
+)
+def test_pipe_groups_do_not_depend_on_job_order(n_consumers, n_chains, chain_length):
+    # Regression test for issue #4158. Whether the groups are merged correctly can
+    # depend on the order in which the jobs are visited, hence try many of them.
+    for seed in range(100):
+        edges, expected = [], set()
+        for _ in range(n_consumers):
+            consumer = _PipeJob("out")
+            connected = {consumer}
+            for _ in range(n_chains):
+                chain = [_PipeJob() for _ in range(chain_length)]
+                edges += zip(chain, [*chain[1:], consumer])
+                connected.update(chain)
+            expected.add(frozenset(connected))
+        dag = _pipe_dag(edges)
+        random.Random(seed).shuffle(dag._needrun)
+
+        # postprocessing the DAG again must neither fail nor change the groups
+        for _ in range(2):
+            dag.handle_pipes_and_services()
+
+            groups = defaultdict(set)
+            for job in dag._needrun:
+                groups[job.group].add(job)
+            assert set(map(frozenset, groups.values())) == expected
+            assert all(job.pipe_group.id == job.group for job in dag._needrun)
+
+
+def test_candidate_groups_can_be_merged_repeatedly():
+    first, second = CandidateGroup(), CandidateGroup()
+    first.merge(second)
+    # both are the same group now, merging them again must not create a cycle
+    first.merge(second)
+    second.merge(first)
+    assert first == second
+    assert first.id == second.id
+    # groups are used as dict keys, hence equal groups must have the same hash
+    assert hash(first) == hash(second)
