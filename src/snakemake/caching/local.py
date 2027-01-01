@@ -91,18 +91,27 @@ class OutputFileCache(AbstractOutputFileCache):
             tmpdir = Path(tmpdirname)
             staged = []
 
-            for outputfile, cachefile in to_store:
-                logger.info(f"Moving output file {outputfile} to cache.")
+            try:
+                for outputfile, cachefile in to_store:
+                    logger.info(f"Moving output file {outputfile} to cache.")
 
-                tmp = tmpdir / cachefile.name
-                # First move all outputs into a tempdir on the cache FS (which may copy across FSs)
-                # before publishing any entry, avoiding partial multi-output cache entries and
-                # concurrent writes to shared cache files.
-                # We can use the plain copy method of shutil, because we do not care about the metadata.
-                shutil.move(outputfile, tmp, copy_function=shutil.copy)
+                    tmp = tmpdir / cachefile.name
+                    # First move all outputs into a tempdir on the cache FS (which may copy across FSs)
+                    # before publishing any entry, avoiding partial multi-output cache entries and
+                    # concurrent writes to shared cache files.
+                    # We can use the plain copy method of shutil, because we do not care about the metadata.
+                    shutil.move(outputfile, tmp, copy_function=shutil.copy)
+                    staged.append((outputfile, cachefile, tmp))
 
-                self.set_permissions(tmp)
-                staged.append((outputfile, cachefile, tmp))
+                    self.set_permissions(tmp)
+            except Exception:
+                for outputfile, _, tmp in reversed(staged):
+                    if tmp.exists() and not outputfile.exists():
+                        try:
+                            shutil.move(tmp, outputfile, copy_function=shutil.copy)
+                        except OSError:
+                            pass
+                raise
 
             for outputfile, cachefile, tmp in staged:
                 # Publish from tmpdir on the same FS so each rename is atomic.
@@ -143,10 +152,14 @@ class OutputFileCache(AbstractOutputFileCache):
                     # For directories, create a new one and symlink each entry.
                     # Then, the .snakemake_timestamp of the new dir is touched
                     # by the executor.
+                    created_dir = not outputfile.exists()
                     outputfile.mkdir(parents=True, exist_ok=True)
-                    created.append(outputfile)
+                    if created_dir:
+                        created.append(outputfile)
                     for f in cachefile.iterdir():
-                        self.symlink(f, outputfile / f.name)
+                        target = outputfile / f.name
+                        self.symlink(f, target)
+                        created.append(target)
                 else:
                     self.symlink(cachefile, outputfile)
                     created.append(outputfile)
