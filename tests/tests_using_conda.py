@@ -296,6 +296,33 @@ def test_converting_path_for_r_script():
     )
 
 
+# @conda_plugin
+# def test_r_wrapper():
+#     run(
+#         dpath("test_r_wrapper"),
+#         deployment_method={"conda"},
+#         check_results=False,
+#     )
+
+
+@conda_plugin
+def test_local_wrapper(caplog):
+    run(
+        dpath("test_local_wrapper"),
+        snakefile="wrapper/Snakefile",
+        deployment_method={"conda"},
+    )
+    warning = "was found relative to the working directory"
+    assert warning in caplog.text
+
+    caplog.clear()
+    run(
+        dpath("test_local_wrapper"),
+        deployment_method={"conda"},
+    )
+    assert warning not in caplog.text
+
+
 @skip_on_windows
 @conda
 def test_conda_named():
