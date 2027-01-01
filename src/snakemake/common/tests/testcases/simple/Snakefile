@@ -46,5 +46,6 @@ rule c:
 rule d:
     output:
         "res/{somewildcard}.out"
+    threads: 0 # rules that do not compute anything may validly set threads to 0
     shell:
         "touch {output}"
