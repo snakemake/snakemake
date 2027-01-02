@@ -447,6 +447,41 @@ def test_github_issue4240(mocker, tmp_path, backend, PersistenceClass):
         assert records[out].input_checksums == expected
 
 
+@pytest.mark.parametrize("backend", [PersistenceBackend.FILE, PersistenceBackend.DB])
+@pytest.mark.parametrize(
+    "changed_params, expected",
+    [
+        ({"a": 2, "b": 1}, "2 1"),  # swapped values
+        ({"a": 1, "b": 2, "c": 1}, "1 2 1"),  # new param with an existing value
+    ],
+)
+def test_github_issue4447(tmp_path, backend, changed_params, expected):
+    """A params change that keeps the set of param values triggers a rerun."""
+
+    def run_with_params(params, tmpdir=None):
+        return run(
+            dpath("test_github_issue4447"),
+            config={"params": params},
+            tmpdir=tmpdir,
+            cleanup=False,
+            check_results=False,
+            persistence_backend=backend,
+            persistence_backend_db_url=(
+                f"sqlite:///{tmp_path / 'metadata.db'}"
+                if backend == PersistenceBackend.DB
+                else None
+            ),
+        )
+
+    tmpdir = run_with_params({"a": 1, "b": 2})
+    out = Path(tmpdir) / "out.txt"
+    assert out.read_text().strip() == "1 2"
+
+    run_with_params(changed_params, tmpdir=tmpdir)
+    assert out.read_text().strip() == expected
+    shutil.rmtree(tmpdir, ignore_errors=ON_WINDOWS)
+
+
 def test_persistence_backend_db_run_directive_concurrency(tmp_path):
     workdir = tmp_path / "workdir"
     shutil.copytree(

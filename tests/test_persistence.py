@@ -19,6 +19,8 @@ from snakemake.persistence import RECORD_FORMAT_VERSION, ParamsChange
 import pytest
 
 from snakemake.exceptions import LockException
+from snakemake.io import IOFile
+from snakemake.iocontainers import Params
 from snakemake.persistence import MetadataRecord
 from snakemake.persistence.db import DbPersistence
 from snakemake.persistence.file import FilePersistence
@@ -516,7 +518,7 @@ def _make_finished_job(outputs):
     job.container_img_url = None
     job.conda_env = None
     job.log = []
-    job.non_derived_params = []
+    job.non_derived_params = Params()
     job.env_modules = None
     return job
 
@@ -601,3 +603,90 @@ class TestStarttimeRecording:
         rec = persistence._read_record("out.txt")
         assert rec is not None
         assert rec.starttime is not None
+
+
+def _make_params_job(*args, **kwargs):
+    """Return a job with the given non-derived params and one output file."""
+    params = Params()
+    params.extend(args)
+    params.update(kwargs)
+    job = MagicMock()
+    job.non_derived_params = params
+    job.output = [IOFile("out.txt")]
+    return job
+
+
+def _record_params(persistence, job, with_names=True):
+    """Store the params of the job as Persistence.finished() does."""
+    record = MetadataRecord(
+        record_format_version=RECORD_FORMAT_VERSION,
+        params=persistence._params(job),
+        params_names=persistence._params_names(job) if with_names else None,
+    )
+    for f in job.output:
+        persistence._write_record(persistence._get_key(f), record)
+    persistence._clear_cache()
+
+
+@pytest.fixture(params=["file", "db"])
+def params_persistence(request, tmp_path):
+    if request.param == "file":
+        return FilePersistence(dag=MagicMock(), path=tmp_path / ".snakemake")
+    return DbPersistence(dag=_make_dag_mock(), path=tmp_path / ".snakemake")
+
+
+class TestParamsChanged:
+    """Tests for the detection of params changes."""
+
+    def test_unchanged_params(self, params_persistence):
+        _record_params(params_persistence, _make_params_job("-f", a=1, b=2))
+        assert not params_persistence.params_changed(_make_params_job("-f", a=1, b=2))
+
+    def test_changed_value(self, params_persistence):
+        _record_params(params_persistence, _make_params_job(a=1, b=2))
+        change = params_persistence.params_changed(_make_params_job(a=1, b=3))
+        assert change.only_old == {"b=2"}
+        assert change.only_new == {"b=3"}
+        assert change.files == {"out.txt"}
+
+    def test_swapped_values(self, params_persistence):
+        # issue #4447: the set of values stays the same
+        _record_params(params_persistence, _make_params_job(a=1, b=2))
+        change = params_persistence.params_changed(_make_params_job(a=2, b=1))
+        assert change.only_old == {"a=1", "b=2"}
+        assert change.only_new == {"a=2", "b=1"}
+
+    def test_new_param_with_value_of_other_param(self, params_persistence):
+        # issue #4447: the set of values stays the same
+        _record_params(params_persistence, _make_params_job(a=1, b=2))
+        change = params_persistence.params_changed(_make_params_job(a=1, b=2, c=1))
+        assert change.only_old == set()
+        assert change.only_new == {"c=1"}
+
+    def test_removed_param_with_value_of_other_param(self, params_persistence):
+        _record_params(params_persistence, _make_params_job(a=1, b=1))
+        change = params_persistence.params_changed(_make_params_job(a=1))
+        assert change.only_old == {"b=1"}
+        assert change.only_new == set()
+
+    def test_swapped_values_without_names(self, params_persistence):
+        _record_params(params_persistence, _make_params_job("x", "y"))
+        change = params_persistence.params_changed(_make_params_job("y", "x"))
+        assert change.only_old == {"0='x'", "1='y'"}
+        assert change.only_new == {"0='y'", "1='x'"}
+
+    def test_order_of_named_params_is_ignored(self, params_persistence):
+        _record_params(params_persistence, _make_params_job(a=1, b=2))
+        assert not params_persistence.params_changed(_make_params_job(b=2, a=1))
+
+    def test_record_without_names(self, params_persistence):
+        # Records of older Snakemake versions have no param names. They must
+        # not trigger a rerun for unchanged params, and they still show a
+        # changed value.
+        _record_params(
+            params_persistence, _make_params_job("-f", a=1, b=2), with_names=False
+        )
+        assert not params_persistence.params_changed(_make_params_job("-f", a=1, b=2))
+        change = params_persistence.params_changed(_make_params_job("-f", a=1, b=3))
+        assert change.only_old == {"2"}
+        assert change.only_new == {"3"}

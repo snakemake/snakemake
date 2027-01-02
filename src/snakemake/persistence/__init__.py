@@ -35,6 +35,8 @@ class MetadataRecord(SQLModel):
     log: list[str] | None = Field(default=None, sa_column=Column(JSON))
     shellcmd: str | None = None
     params: list[Any] | None = Field(default=None, sa_column=Column(JSON))
+    # For each entry of params, its name, or its position if it has no name.
+    params_names: list[str | int] | None = Field(default=None, sa_column=Column(JSON))
     code: str | None = None
     record_format_version: int = 0
     software_stack_hash: str | None = None
@@ -420,6 +422,7 @@ class PersistenceBase(
             input_files = self._input(job)
             log = self._log(job)
             params = self._params(job)
+            params_names = self._params_names(job)
             shellcmd = job.shellcmd
             fallback_time = time.time()
             job_hash_val = hash(job)
@@ -453,6 +456,7 @@ class PersistenceBase(
                 record.input = input_files
                 record.log = log
                 record.params = params
+                record.params_names = params_names
                 record.shellcmd = shellcmd
                 record.endtime = endtime
                 record.job_hash = job_hash_val
@@ -566,6 +570,9 @@ class PersistenceBase(
     def params(self, path: Any) -> list[Any] | None:
         return (m := self.metadata(path)) and m.params
 
+    def params_names(self, path: Any) -> list[str | int] | None:
+        return (m := self.metadata(path)) and m.params_names
+
     def code(self, path: Any) -> str | None:
         return (m := self.metadata(path)) and m.code
 
@@ -634,7 +641,8 @@ class PersistenceBase(
     def params_changed(self, job: Any, file=None) -> bool | ParamsChange:
         files = [file] if file is not None else job.output
         changes = NO_PARAMS_CHANGE
-        new = set(self._params(job))
+        new_values = set(self._params(job))
+        new_named = {f"{name}={value}" for name, value in self._named_params(job)}
 
         for outfile in files:
             fmt_version = self.record_format_version(outfile)
@@ -647,7 +655,18 @@ class PersistenceBase(
                 continue
             recorded = self.params(outfile)
             if recorded is not None:
-                old = set(recorded)
+                names = self.params_names(outfile)
+                if names is not None and len(names) == len(recorded):
+                    # Compare each value together with its name. A comparison
+                    # of the values alone misses swapped values and a new
+                    # param that has the value of another param.
+                    old = {f"{name}={value}" for name, value in zip(names, recorded)}
+                    new = new_named
+                else:
+                    # The record has no param names (it is from a Snakemake
+                    # version that did not store them): compare the values.
+                    old = set(recorded)
+                    new = new_values
                 changes |= ParamsChange(
                     only_old=old - new, only_new=new - old, files={outfile}
                 )
@@ -711,13 +730,26 @@ class PersistenceBase(
             return self._serialize_param_builtin
 
     @lru_cache()
-    def _params(self, job) -> list[Any]:
-        return sorted(
-            filter(
-                lambda p: p is not UNREPRESENTABLE,
-                (self._serialize_param(value) for value in job.non_derived_params),
-            )
+    def _named_params(self, job) -> list[tuple[str | int, Any]]:
+        """
+        Return the serialized non-derived params of the job, sorted by value.
+        Each value comes with the name of the param, or with its position if
+        the param has no name.
+        """
+        named = (
+            (position if name is None else name, self._serialize_param(value))
+            for position, (name, value) in enumerate(job.non_derived_params._allitems())
         )
+        return sorted(
+            (item for item in named if item[1] is not UNREPRESENTABLE),
+            key=lambda item: (item[1], str(item[0])),
+        )
+
+    def _params(self, job) -> list[Any]:
+        return [value for _, value in self._named_params(job)]
+
+    def _params_names(self, job) -> list[str | int]:
+        return [name for name, _ in self._named_params(job)]
 
     def all_outputfiles(self):
         from snakemake.jobs import jobfiles
