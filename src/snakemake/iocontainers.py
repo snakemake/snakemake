@@ -28,6 +28,7 @@ from typing import (
 )
 
 from snakemake.common.report import get_report_id
+from snakemake_interface_common.exceptions import WorkflowError
 
 PathLike = Union[str, Path, os.PathLike]
 
@@ -46,27 +47,30 @@ def is_namedtuple_instance(obj: Any) -> bool:
 
 
 def canonicalize_value(value: Any) -> Any:
-    if isinstance(value, bool):
-        return value
-    elif isinstance(value, Integral):
-        # convert e.g. numpy ints
-        return int(value)
-    elif isinstance(value, Real):
-        # convert e.g. numpy floats
-        if value == float("inf"):
-            return math.inf
-        elif value == float("-inf"):
-            return -math.inf
-        elif math.isnan(value):
-            return math.nan
     try:
-        import pandas as pd
+        if isinstance(value, bool):
+            return value
+        elif isinstance(value, Integral):
+            # convert e.g. numpy ints
+            return int(value)
+        elif isinstance(value, Real):
+            # convert e.g. numpy floats
+            if value == float("inf"):
+                return math.inf
+            elif value == float("-inf"):
+                return -math.inf
+            elif math.isnan(value):
+                return math.nan
+        try:
+            import pandas as pd
 
-        if pd is not None and pd.isna(value):
-            return None
-    except (ModuleNotFoundError, ImportError):
-        pass
-    return value
+            if pd is not None and pd.isna(value):
+                return None
+        except (ModuleNotFoundError, ImportError):
+            pass
+        return value
+    except Exception as e:
+        raise WorkflowError(f"Failed to canonicalize value {value!r}", e) from None
 
 
 class ReportHref:
@@ -442,12 +446,16 @@ class ParamType(Enum):
     POLARS_LAZYFRAME = 6
     LIST = 7
     TUPLE = 8
+    PANDAS_EXTENSION_ARRAY = 9
 
 
 class ParamStore:
-    def __init__(self, data: Any, dtype: ParamType) -> None:
+    def __init__(
+        self, data: Any, dtype: ParamType, inner_dtype: Optional[Dict[str, Any]] = None
+    ) -> None:
         self.data = data
         self.dtype = dtype
+        self.inner_dtype = inner_dtype
 
     @classmethod
     def from_value(cls, data: Any) -> Any:
@@ -484,6 +492,19 @@ class ParamStore:
             return ParamStore(data=data.tolist(), dtype=ParamType.NUMPY_ARRAY)
         elif pd and isinstance(data, pd.Series):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_SERIES)
+        elif pd and isinstance(data, pd.api.extensions.ExtensionArray):
+            if isinstance(data.dtype, pd.CategoricalDtype):
+                inner_dtype = {
+                    "categories": data.dtype.categories.tolist(),
+                    "ordered": data.dtype.ordered,
+                }
+            else:
+                inner_dtype = None
+            return ParamStore(
+                data=data.tolist(),
+                dtype=ParamType.PANDAS_EXTENSION_ARRAY,
+                inner_dtype=inner_dtype,
+            )
         elif pd and isinstance(data, pd.DataFrame):
             return ParamStore(data=data.to_dict(), dtype=ParamType.PANDAS_DATAFRAME)
         elif pl and isinstance(data, pl.Series):
@@ -533,6 +554,17 @@ class ParamStore:
                 return pd.DataFrame.from_dict(
                     {col: vals for col, vals in self.data.items()}
                 )
+            elif self.dtype == ParamType.PANDAS_EXTENSION_ARRAY:
+                import pandas as pd
+
+                inner_dtype = self.inner_dtype
+                if inner_dtype and "categories" in inner_dtype:
+                    inner_dtype = pd.CategoricalDtype(
+                        categories=inner_dtype["categories"],
+                        ordered=inner_dtype["ordered"],
+                    )
+
+                return pd.array(self.data, dtype=inner_dtype)
             elif self.dtype == ParamType.POLARS_SERIES:
                 import polars as pl
 
