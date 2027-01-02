@@ -1,0 +1,26 @@
+shell.executable("bash")
+
+
+rule consume:
+    input:
+        expand("{seq}.processed", seq=range(20)),
+    output:
+        "test.out",
+    shell:
+        "cat {input} > {output}"
+
+
+rule produce:
+    output:
+        pipe("{seq}.input"),
+    shell:
+        "echo {wildcards.seq} > {output}"
+
+
+rule process:
+    input:
+        "{seq}.input",
+    output:
+        pipe("{seq}.processed"),
+    shell:
+        "cat {input} > {output}"
