@@ -185,19 +185,24 @@ class BenchmarkRecord:
                     "Benchmark: process exited before resource usage could be sampled"
                 )
             else:
-                err_msg = "\n".join(self.errors)
+                # The same error can occur in every sample, state it only once.
+                err_msg = "\n".join(dict.fromkeys(self.errors))
                 logger.warning(
                     f"Benchmark: unable to collect cpu and memory benchmark statistics: {err_msg}"
                 )
+        # Statistics that could not be read are None.
+        memory_and_io = [
+            self.max_rss,
+            self.max_vms,
+            self.max_uss,
+            self.max_pss,
+            self.io_in,
+            self.io_out,
+        ]
         record = [
             round(self.running_time, 4),
             self.timedelta_to_str(datetime.timedelta(seconds=self.running_time)),
-            self.max_rss if self.data_collected else "NA",
-            self.max_vms if self.data_collected else "NA",
-            self.max_uss if self.data_collected else "NA",
-            self.max_pss if self.data_collected else "NA",
-            self.io_in if self.data_collected else "NA",
-            self.io_out if self.data_collected else "NA",
+            *("NA" if value is None else value for value in memory_and_io),
             self.mean_load() if self.data_collected else "NA",
             self.cpu_time if self.data_collected else "NA",
         ]
@@ -345,8 +350,8 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
             self._update_record()
         except psutil.NoSuchProcess:
             pass  # skip, process died in flight
-        except AttributeError:
-            pass  # skip, process died in flight
+        except AttributeError as e:
+            self.bench_record.errors.append(repr(e))
         # Stop once the observed process has exited — nothing left to sample, so don't keep
         # polling a dead PID until the context closes. Checked after the sample above so a
         # final measurement is still attempted.
@@ -358,10 +363,13 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
         import psutil
 
         # Memory measurements
-        rss, vms, uss, pss = 0, 0, 0, 0
+        rss, vms = 0, 0
+        # Not available on every platform or for every process
+        uss, pss = None, None
         # I/O measurements
         io_in, io_out = 0, 0
-        check_io = True
+        # psutil only defines io_counters where the OS tracks IO, e.g. not on macOS
+        check_io = hasattr(self.main, "io_counters")
         # CPU seconds
         cpu_usage = 0
         # CPU usage time
@@ -396,10 +404,15 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
                     # if the benchmark has tried to access a process that the user does
                     # not have access to.
                     try:
-                        meminfo = proc.memory_full_info()
+                        try:
+                            meminfo = proc.memory_full_info()
+                        except psutil.AccessDenied:
+                            # macOS denies the full info for processes other than the
+                            # current one, but still provides rss and vms.
+                            meminfo = proc.memory_info()
                     except psutil.NoSuchProcess:
                         raise
-                    except psutil.Error:
+                    except psutil.Error as e:
                         # Continue to fetch information about the remaining processes
                         # save skipped processes pid and name for debugging
                         try:
@@ -407,11 +420,14 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
                         except psutil.Error:
                             name = "?"
                         self.bench_record.skipped_procs.add((proc.pid, name))
+                        self.bench_record.errors.append(repr(e))
                         continue
                     rss += meminfo.rss
                     vms += meminfo.vms
-                    uss += meminfo.uss
-                    pss += getattr(meminfo, "pss", 0)
+                    if hasattr(meminfo, "uss"):
+                        uss = (uss or 0) + meminfo.uss
+                    if hasattr(meminfo, "pss"):
+                        pss = (pss or 0) + meminfo.pss
 
                     if check_io:
                         try:
@@ -449,8 +465,6 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
 
         rss /= 1024 * 1024
         vms /= 1024 * 1024
-        uss /= 1024 * 1024
-        pss /= 1024 * 1024
 
         if check_io:
             io_in /= 1024 * 1024
@@ -464,8 +478,14 @@ class BenchmarkTimer(ScheduledPeriodicTimer):
             self.bench_record.data_collected = True
             self.bench_record.max_rss = max(self.bench_record.max_rss or 0, rss)
             self.bench_record.max_vms = max(self.bench_record.max_vms or 0, vms)
-            self.bench_record.max_uss = max(self.bench_record.max_uss or 0, uss)
-            self.bench_record.max_pss = max(self.bench_record.max_pss or 0, pss)
+            if uss is not None:
+                self.bench_record.max_uss = max(
+                    self.bench_record.max_uss or 0, uss / (1024 * 1024)
+                )
+            if pss is not None:
+                self.bench_record.max_pss = max(
+                    self.bench_record.max_pss or 0, pss / (1024 * 1024)
+                )
 
             self.bench_record.io_in = io_in
             self.bench_record.io_out = io_out
