@@ -37,7 +37,15 @@ from snakemake.exceptions import (
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from .common import run, dpath, connected, prepare_tmpdir, serve_directory, apptainer
+from .common import (
+    run,
+    dpath,
+    connected,
+    prepare_tmpdir,
+    serve_directory,
+    apptainer,
+    conda_plugin,
+)
 from .conftest import (
     skip_on_windows,
     skip_on_macos,
@@ -2504,6 +2512,38 @@ def test_filesep_windows_targets():
 @only_on_windows
 def test_filesep_on_windows():
     run(dpath("test_filesep_windows"))
+
+
+@only_on_windows
+@conda_plugin
+def test_env_file_on_other_drive(tmp_path):
+    # There is no relative path between two Windows drives. Env files given relative
+    # to the Snakefile must still work if the working directory is on another drive.
+    drive = next(
+        f"{letter}:"
+        for letter in "ZYXWVUTSRQPONMLKJIHGFED"
+        if not os.path.exists(f"{letter}:\\")
+    )
+    snakefile = dpath("test_env_file_on_other_drive") / "Snakefile"
+    # Map a temporary directory to an unused drive letter.
+    sp.run(["subst", drive, str(tmp_path)], check=True)
+    try:
+        sp.run(
+            [
+                sys.executable,
+                "-m",
+                "snakemake",
+                "--cores",
+                "1",
+                "--snakefile",
+                str(snakefile),
+            ],
+            cwd=f"{drive}\\",
+            check=True,
+        )
+    finally:
+        sp.run(["subst", drive, "/D"], check=True)
+    assert (tmp_path / "test.out").exists()
 
 
 def test_set_resources():

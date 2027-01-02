@@ -1227,7 +1227,11 @@ class Rule(RuleInterface):
                 # Hence we adjust the path accordingly.
                 # This is not necessary in case of receiving a SourceFile.
                 source_file = self.basedir.join(path)
-                path = os.path.relpath(source_file.path)
+                try:
+                    path = os.path.relpath(source_file.path)
+                except ValueError:
+                    # On Windows, there is no relative path between different drives.
+                    path = source_file.path
             else:
                 source_file = infer_source_file(path)
 
