@@ -734,6 +734,42 @@ Resources are gathered in the following order, where later definitions overwrite
 Overwriting happens on the top-level keys, so one command-line argument at a time.
 For a detailed example, see the explanation of :ref:`using-multiple-global-profiles`.
 
+For example, save the following rule in a file named ``Snakefile`` in an empty directory:
+
+.. code-block:: python
+
+    rule example:
+        output:
+            "result.txt"
+        resources:
+            mem_mb=1024
+        shell:
+            "touch {output}"
+
+Run the following commands and compare ``mem_mb`` in the job's ``resources`` line:
+
+.. code-block:: console
+
+    $ snakemake --dry-run --cores 1 --profile none --default-resources mem_mb=512
+    $ snakemake --dry-run --cores 1 --profile none --set-resources example:mem_mb=2048
+
+The first job requests 1024 MB because the default applies only when the rule omits ``mem_mb``.
+The second requests 2048 MB because ``--set-resources`` overrides the rule's value.
+
+To try an override from a profile, save the following in ``profiles/demo/config.yaml``:
+
+.. code-block:: yaml
+
+    set-resources:
+      example:
+        mem_mb: 1536
+
+With ``snakemake --dry-run --cores 1 --profile profiles/demo``, the job requests 1536 MB.
+Adding ``--set-resources example:mem_mb=2048`` to that command restores the 2048 MB request.
+
+For local execution, ``--resources mem_mb=4096`` sets the total memory budget for scheduling concurrent jobs.
+It does not request 4096 MB for each job.
+
 CLI
 ---
 
