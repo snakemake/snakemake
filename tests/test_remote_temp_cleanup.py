@@ -8,15 +8,14 @@ from snakemake_interface_executor_plugins.settings import ExecMode
 # Import api first to resolve the dag <-> workflow circular import.
 import snakemake.api  # noqa: F401
 from snakemake.dag import DAG
-from snakemake.io import AnnotatedString, flag
+from snakemake.io import AnnotatedString, IOFile, flag
 from snakemake.io.flags.access_patterns import AccessPattern
 from snakemake.jobs import GroupJob
 from snakemake.scheduling.job_scheduler import JobScheduler
 
 
 def _make_tempfile(name):
-    """Create an AnnotatedString flagged as temp for use in tests."""
-    return flag(name, "temp")
+    return IOFile(flag(name, "temp"))
 
 
 class StorageFile(AnnotatedString):
@@ -49,6 +48,21 @@ def mock_dag():
     dag._derived_targetfiles = set()
 
     return dag
+
+
+def test_unneeded_temp_files_preserves_explicit_target(mock_dag):
+    producer = MagicMock()
+    requested = _make_tempfile("requested.tmp")
+    unused = _make_tempfile("unused.tmp")
+    producer.output = [requested, unused]
+    mock_dag.workflow.remote_exec = False
+    mock_dag.workflow.storage_settings.notemp = False
+    mock_dag._checkpoint_jobs = set()
+    mock_dag.targetjobs = set()
+    mock_dag.targetfiles = {requested}
+    mock_dag._derived_targetfiles = None
+
+    assert list(mock_dag.get_unneeded_temp_files(producer)) == [unused.key()]
 
 
 def test_temp_file_unneeded_when_no_downstream(mock_dag):
@@ -105,7 +119,7 @@ def test_temp_file_unneeded_remote_exec_nonempty_unneeded_set(mock_dag):
     producer = MagicMock()
     tempfile = _make_tempfile("output.tmp")
 
-    mock_dag.workflow.storage_settings.unneeded_temp_files = {tempfile}
+    mock_dag.workflow.storage_settings.unneeded_temp_files = {tempfile.key()}
     mock_dag.depending[producer] = {}
 
     assert not mock_dag.is_needed_tempfile(producer, tempfile)

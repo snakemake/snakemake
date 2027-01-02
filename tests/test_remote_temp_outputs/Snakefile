@@ -1,0 +1,20 @@
+rule all:
+    input:
+        "result.txt",
+
+
+rule produce:
+    output:
+        regular="regular.txt",
+        temporary=temp("temporary.txt"),
+    shell:
+        "echo regular > {output.regular} && echo temporary > {output.temporary}"
+
+
+rule consume:
+    input:
+        config["downstream_input"],
+    output:
+        "result.txt",
+    shell:
+        "cat {input} > {output}"

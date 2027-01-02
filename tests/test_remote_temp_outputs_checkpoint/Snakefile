@@ -1,0 +1,25 @@
+def get_downstream(wildcards):
+    with checkpoints.produce.get().output[0].open() as f:
+        name = f.read().strip()
+    return f"{name}.txt"
+
+
+rule all:
+    input:
+        get_downstream,
+
+
+checkpoint produce:
+    output:
+        temp("checkpoint.txt"),
+    shell:
+        "echo result > {output}"
+
+
+rule consume:
+    input:
+        "checkpoint.txt",
+    output:
+        "{name}.txt",
+    shell:
+        "cat {input} > {output}"

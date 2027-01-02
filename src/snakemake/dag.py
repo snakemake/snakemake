@@ -298,12 +298,17 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         self.check_directory_outputs()
 
     def get_unneeded_temp_files(self, job: Union[Job, GroupJob]) -> Iterable[str]:
+        if self.workflow.storage_settings.notemp or self.checkpoint_jobs:
+            return
+
         def get_files(job, group_job=None):
+            if job in self.targetjobs and job.rule.name != self.workflow.default_target:
+                return
             for f in job.output:
                 if is_flagged(f, "temp") and not self.is_needed_tempfile(
                     job, f, outside_of_group_job=group_job
                 ):
-                    yield f
+                    yield f.key()
 
         if isinstance(job, GroupJob):
             for j in job:
@@ -456,8 +461,11 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                 return (
                                     f.is_storage
                                     and not is_excluded_from_storage(f)
-                                    and f
-                                    not in self.workflow.storage_settings.unneeded_temp_files
+                                    and not (
+                                        not self.workflow.storage_settings.notemp
+                                        and f.key()
+                                        in self.workflow.storage_settings.unneeded_temp_files
+                                    )
                                     and await f.exists_local()
                                 )
 
@@ -942,7 +950,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             # The setting is passed to remote jobs via the snakemake-interface-executor-plugins
             # package.
             is_unneeded_outside = (
-                tempfile in self.workflow.storage_settings.unneeded_temp_files
+                tempfile.key() in self.workflow.storage_settings.unneeded_temp_files
             )
         else:
             # In case of the main process (remote_exec == False), there are no
