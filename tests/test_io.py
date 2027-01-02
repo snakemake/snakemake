@@ -1,4 +1,5 @@
 from pathlib import PosixPath
+from types import SimpleNamespace
 
 from snakemake.io import (
     WILDCARD_REGEX,
@@ -12,6 +13,22 @@ from snakemake.io import (
 )
 from snakemake.exceptions import WildcardError, WorkflowError
 from snakemake.path_modifier import PATH_MODIFIER_FLAG
+
+
+def test_file_key(tmp_path):
+    def storage_file(prefix, provider):
+        storage = SimpleNamespace(
+            provider=SimpleNamespace(local_prefix=prefix / provider),
+            query="fs-storage/temporary.txt",
+        )
+        path = storage.provider.local_prefix / storage.query
+        return IOFile(flag(str(path), "storage_object", storage))
+
+    key = storage_file(tmp_path / "main", "fs").key()
+    assert key == storage_file(tmp_path / "worker", "fs").key()
+    assert key != storage_file(tmp_path / "main", "other").key()
+    assert key != IOFile("fs:fs-storage/temporary.txt").key()
+    assert key != IOFile(key).key()
 
 
 def test_wildcard_regex():

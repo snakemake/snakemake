@@ -3386,60 +3386,62 @@ def test_access_patterns():
     )
 
 
+@pytest.fixture
+def run_remote_temp(tmp_path, request):
+    def run_workflow(workflow, **kwargs):
+        workdir = run(
+            dpath(workflow),
+            cluster=str(dpath("test_storage_localrule") / "qsub"),
+            default_storage_provider="fs",
+            default_storage_prefix="fs-storage",
+            remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
+            local_storage_prefix=tmp_path / "localjobs",
+            shared_fs_usage=[
+                SharedFSUsage.PERSISTENCE,
+                SharedFSUsage.SOURCE_CACHE,
+                SharedFSUsage.SOURCES,
+            ],
+            check_results=False,
+            cleanup=False,
+            **kwargs,
+        )
+        request.addfinalizer(lambda: shutil.rmtree(workdir))
+        return workdir / "fs-storage"
+
+    return run_workflow
+
+
 @skip_on_windows
 @pytest.mark.parametrize("downstream_input", ["regular.txt", "temporary.txt"])
-def test_remote_temp_outputs(tmp_path, monkeypatch, downstream_input):
+def test_remote_temp_outputs(run_remote_temp, monkeypatch, downstream_input):
     """Only temporary outputs with downstream consumers should reach storage."""
     from snakemake.dag import DAG
 
-    path = dpath("test_remote_temp_outputs")
-    workdir = tmp_path / "workflow"
-    shutil.copytree(path, workdir)
-    storage = workdir / "fs-storage"
-    temporary = storage / "temporary.txt"
     before_cleanup = {}
     handle_temp = DAG.handle_temp
 
     async def record_temp_presence(dag, job):
-        before_cleanup[job.rule.name] = temporary.exists()
+        before_cleanup[job.rule.name] = Path("fs-storage/temporary.txt").exists()
         await handle_temp(dag, job)
 
     monkeypatch.setattr(DAG, "handle_temp", record_temp_presence)
-    run(
-        path,
-        tmpdir=workdir,
+    storage = run_remote_temp(
+        "test_remote_temp_outputs",
         config={"downstream_input": downstream_input},
-        cluster=str(dpath("test_storage_localrule") / "qsub"),
-        default_storage_provider="fs",
-        default_storage_prefix="fs-storage",
-        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
-        local_storage_prefix=tmp_path / "localjobs",
-        shared_fs_usage=[
-            SharedFSUsage.PERSISTENCE,
-            SharedFSUsage.SOURCE_CACHE,
-            SharedFSUsage.SOURCES,
-        ],
-        check_results=False,
-        cleanup=False,
     )
     needed = downstream_input == "temporary.txt"
     assert before_cleanup["produce"] == needed
     assert before_cleanup["consume"] == needed
     assert (storage / "result.txt").read_text().strip() == Path(downstream_input).stem
-    assert not temporary.exists()
+    assert not (storage / "temporary.txt").exists()
 
 
 @skip_on_windows
-def test_remote_temp_outputs_notemp(tmp_path):
+def test_remote_temp_outputs_notemp(run_remote_temp, tmp_path):
     """With --notemp, unused temporary outputs must still be stored in remote storage."""
-    path = dpath("test_remote_temp_outputs")
-    workdir = tmp_path / "workflow"
-    shutil.copytree(path, workdir)
-    storage = workdir / "fs-storage"
     qsub = dpath("test_storage_localrule") / "qsub"
-    run(
-        path,
-        tmpdir=workdir,
+    storage = run_remote_temp(
+        "test_remote_temp_outputs",
         shellcmd=(
             f"snakemake --notemp --jobs 1 --config downstream_input=regular.txt "
             f"--executor cluster-generic --cluster-generic-submit-cmd {qsub} "
@@ -3448,62 +3450,22 @@ def test_remote_temp_outputs_notemp(tmp_path):
             f"--local-storage-prefix '{tmp_path / 'localjobs'}' "
             f"--shared-fs-usage persistence source-cache sources"
         ),
-        check_results=False,
-        cleanup=False,
     )
     assert (storage / "result.txt").read_text().strip() == "regular"
     assert (storage / "temporary.txt").read_text().strip() == "temporary"
 
 
 @skip_on_windows
-def test_remote_temp_outputs_checkpoint(tmp_path):
+def test_remote_temp_outputs_checkpoint(run_remote_temp):
     """Temporary outputs of a remote checkpoint must be uploaded for DAG re-evaluation."""
-    path = dpath("test_remote_temp_outputs_checkpoint")
-    workdir = tmp_path / "workflow"
-    shutil.copytree(path, workdir)
-    storage = workdir / "fs-storage"
-    run(
-        path,
-        tmpdir=workdir,
-        cluster=str(dpath("test_storage_localrule") / "qsub"),
-        default_storage_provider="fs",
-        default_storage_prefix="fs-storage",
-        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
-        local_storage_prefix=tmp_path / "localjobs",
-        shared_fs_usage=[
-            SharedFSUsage.PERSISTENCE,
-            SharedFSUsage.SOURCE_CACHE,
-            SharedFSUsage.SOURCES,
-        ],
-        check_results=False,
-        cleanup=False,
-    )
+    storage = run_remote_temp("test_remote_temp_outputs_checkpoint")
     assert (storage / "result.txt").read_text().strip() == "result"
 
 
 @skip_on_windows
-def test_remote_temp_outputs_group(tmp_path):
+def test_remote_temp_outputs_group(run_remote_temp):
     """Temporary outputs consumed only within a remote group should not reach storage."""
-    path = dpath("test_remote_temp_outputs_group")
-    workdir = tmp_path / "workflow"
-    shutil.copytree(path, workdir)
-    storage = workdir / "fs-storage"
-    run(
-        path,
-        tmpdir=workdir,
-        cluster=str(dpath("test_storage_localrule") / "qsub"),
-        default_storage_provider="fs",
-        default_storage_prefix="fs-storage",
-        remote_job_local_storage_prefix=tmp_path / "remotejobs/$JOBID",
-        local_storage_prefix=tmp_path / "localjobs",
-        shared_fs_usage=[
-            SharedFSUsage.PERSISTENCE,
-            SharedFSUsage.SOURCE_CACHE,
-            SharedFSUsage.SOURCES,
-        ],
-        check_results=False,
-        cleanup=False,
-    )
+    storage = run_remote_temp("test_remote_temp_outputs_group")
     assert (storage / "result.txt").read_text().strip() == "from_group"
     assert not (storage / "internal.txt").exists()
 

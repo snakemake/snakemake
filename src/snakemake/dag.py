@@ -297,15 +297,6 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
 
         self.check_directory_outputs()
 
-    @staticmethod
-    def _temp_file_key(f: _IOFile) -> str:
-        """Identify a temporary output independently of the worker's scratch path."""
-        storage = get_flag_value(f, "storage_object")
-        if storage is None:
-            return str(f)
-        # The last component of the provider prefix is its name or configured tag.
-        return f"{storage.provider.local_prefix.name}:{storage.query}"
-
     def get_unneeded_temp_files(self, job: Union[Job, GroupJob]) -> Iterable[str]:
         if self.workflow.storage_settings.notemp or self.checkpoint_jobs:
             return
@@ -314,14 +305,10 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             if job in self.targetjobs and job.rule.name != self.workflow.default_target:
                 return
             for f in job.output:
-                if (
-                    is_flagged(f, "temp")
-                    and f not in self.targetfiles
-                    and not self.is_needed_tempfile(
-                        job, f, outside_of_group_job=group_job
-                    )
+                if is_flagged(f, "temp") and not self.is_needed_tempfile(
+                    job, f, outside_of_group_job=group_job
                 ):
-                    yield self._temp_file_key(f)
+                    yield f.key()
 
         if isinstance(job, GroupJob):
             for j in job:
@@ -476,8 +463,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                                     and not is_excluded_from_storage(f)
                                     and not (
                                         not self.workflow.storage_settings.notemp
-                                        and is_flagged(f, "temp")
-                                        and self._temp_file_key(f)
+                                        and f.key()
                                         in self.workflow.storage_settings.unneeded_temp_files
                                     )
                                     and await f.exists_local()
@@ -964,8 +950,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             # The setting is passed to remote jobs via the snakemake-interface-executor-plugins
             # package.
             is_unneeded_outside = (
-                self._temp_file_key(tempfile)
-                in self.workflow.storage_settings.unneeded_temp_files
+                tempfile.key() in self.workflow.storage_settings.unneeded_temp_files
             )
         else:
             # In case of the main process (remote_exec == False), there are no

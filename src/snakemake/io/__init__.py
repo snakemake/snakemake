@@ -486,6 +486,14 @@ class _IOFile(AnnotatedStringFormatMixin, str):
     def is_storage(self):
         return is_flagged(self._file, "storage_object")
 
+    def key(self) -> str:
+        """Identify a file independently of the local storage prefix."""
+        if not self.is_storage:
+            return f"local:{self}"
+        storage = self.storage_object
+        # The last component is the provider name or its configured tag.
+        return f"storage:{storage.provider.local_prefix.name}:{storage.query}"
+
     @property
     def is_ancient(self):
         return is_flagged(self._file, "ancient")
